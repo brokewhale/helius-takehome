@@ -33,7 +33,7 @@ async function setupDatabase() {
     console.log('✅ Connected to database\n');
 
     // Read schema.sql file
-    const schemaPath = path.join(__dirname, 'schema.sql');
+    const schemaPath = path.join(__dirname, '../../database/schema.sql');
     
     if (!fs.existsSync(schemaPath)) {
       throw new Error(`Schema file not found: ${schemaPath}`);

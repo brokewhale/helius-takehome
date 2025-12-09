@@ -10,6 +10,8 @@ export interface IndexerConfig {
   dbConnectionString: string;
   majorTokenMints: string[];
   checkpointInterval: number; // Save checkpoint every N events
+  useQueue?: boolean; // Use message queue instead of direct DB writes
+  redisUrl?: string; // Redis connection URL for queue
 }
 
 /**

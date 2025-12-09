@@ -1,7 +1,7 @@
 import 'dotenv/config';
-import { TokenTransferIndexer } from './indexer';
-import { HistoricalBackfiller } from './backfiller';
-import { RecoveryService } from './recovery';
+import { TokenTransferIndexer } from './services/indexer';
+import { HistoricalBackfiller } from './services/backfiller';
+import { RecoveryService } from './services/recovery';
 import { IndexerConfig } from './types';
 
 /**
@@ -33,6 +33,8 @@ async function main() {
       // Add more major tokens as needed
     ],
     checkpointInterval: 100, // Save checkpoint every 100 events
+    useQueue: process.env.USE_QUEUE === 'true', // Enable queue if env var is set
+    redisUrl: process.env.REDIS_URL,
   };
 
   // Check command line arguments
@@ -50,7 +52,8 @@ async function main() {
     console.log('🔄 Running recovery...');
     const recovery = new RecoveryService(
       config.dbConnectionString,
-      config.heliusApiKey
+      config.heliusApiKey,
+      config.majorTokenMints
     );
     await recovery.recoverFromFailure();
     return;
@@ -101,8 +104,16 @@ async function main() {
   console.log('🚀 Starting token transfer indexer...');
   const indexer = new TokenTransferIndexer(config);
 
-  await indexer.initialize();
-  await indexer.startStreaming();
+  try {
+    await indexer.initialize();
+    console.log('✅ Indexer initialized, starting stream...');
+    await indexer.startStreaming();
+    console.log('✅ Stream started successfully');
+  } catch (error: any) {
+    console.error('❌ Failed to start indexer:', error.message);
+    console.error('   Stack:', error.stack);
+    process.exit(1);
+  }
 
   // Handle graceful shutdown
   process.on('SIGINT', async () => {
