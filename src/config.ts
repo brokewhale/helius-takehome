@@ -16,6 +16,12 @@ export type AppConfig = {
   startMode: StartMode;
   startSlot?: number; // Used when startMode is 'slot'
   startDate?: string; // ISO date string, used when startMode is 'date'
+  // Backfill feature flag (enables all backfill operations)
+  enableBackfill: boolean;
+  // Backfill parameters
+  backfillStartDate?: string; // ISO date string, start date for backfill
+  backfillEndDate?: string; // ISO date string, end date for backfill (defaults to now)
+  backfillDays?: number; // Number of days to backfill (defaults to 30)
 };
 
 const DEFAULT_POLL_INTERVAL_MS = 10_000;
@@ -56,6 +62,31 @@ function parseStartMode(): { mode: StartMode; slot?: number; date?: string } {
 
 const startConfig = parseStartMode();
 
+// Parse backfill dates
+function parseBackfillDates(): { startDate?: string; endDate?: string; days?: number } {
+  const startDate = process.env.BACKFILL_START_DATE;
+  const endDate = process.env.BACKFILL_END_DATE;
+  const days = process.env.BACKFILL_DAYS ? Number(process.env.BACKFILL_DAYS) : undefined;
+  
+  // Validate dates if provided
+  if (startDate) {
+    const date = new Date(startDate);
+    if (isNaN(date.getTime())) {
+      throw new Error(`Invalid BACKFILL_START_DATE: ${startDate}`);
+    }
+  }
+  if (endDate) {
+    const date = new Date(endDate);
+    if (isNaN(date.getTime())) {
+      throw new Error(`Invalid BACKFILL_END_DATE: ${endDate}`);
+    }
+  }
+  
+  return { startDate, endDate, days };
+}
+
+const backfillDates = parseBackfillDates();
+
 export const config: AppConfig = {
   heliusApiKey: process.env.HELIUS_API_KEY || '',
   dbUrl:
@@ -74,6 +105,15 @@ export const config: AppConfig = {
   startMode: startConfig.mode,
   startSlot: startConfig.slot,
   startDate: startConfig.date,
+  // Backfill feature flag (enables all backfill operations)
+  // Defaults to true if not set (opt-out instead of opt-in)
+  enableBackfill: process.env.ENABLE_BACKFILL 
+    ? process.env.ENABLE_BACKFILL.toLowerCase() === 'true'
+    : true,
+  // Backfill parameters
+  backfillStartDate: backfillDates.startDate,
+  backfillEndDate: backfillDates.endDate,
+  backfillDays: backfillDates.days,
 };
 
 export function getConfig(): AppConfig {

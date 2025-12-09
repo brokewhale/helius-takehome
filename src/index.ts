@@ -28,6 +28,12 @@ async function main() {
   }
 
   if (backfillAccount) {
+    if (!config.enableBackfill) {
+      logger.error('❌ Backfill is disabled via ENABLE_BACKFILL feature flag');
+      logger.info('💡 Set ENABLE_BACKFILL=true in your .env file to enable');
+      process.exit(1);
+    }
+
     logger.info(
       { backfillAccount },
       '📥 Running account-specific backfill (auto fallback between paid/free APIs)'
@@ -35,14 +41,14 @@ async function main() {
 
     await backfiller.initialize();
 
-    // Get days parameter if provided
+    // Get days parameter if provided (overrides config)
     const daysIndex = process.argv.findIndex((arg) =>
       arg.startsWith('--days=')
     );
     const days =
       daysIndex >= 0
-        ? parseInt(process.argv[daysIndex].split('=')[1]) || 30
-        : 30;
+        ? parseInt(process.argv[daysIndex].split('=')[1]) || undefined
+        : undefined;
 
     await backfiller.backfillAccount(backfillAccount, days);
     await backfiller.shutdown();
@@ -50,6 +56,12 @@ async function main() {
   }
 
   if (shouldBackfill) {
+    if (!config.enableBackfill) {
+      logger.error('❌ Backfill is disabled via ENABLE_BACKFILL feature flag');
+      logger.info('💡 Set ENABLE_BACKFILL=true in your .env file to enable');
+      process.exit(1);
+    }
+
     logger.info('📥 Running backfill (mint-centric approach)...');
 
     await backfiller.initialize();

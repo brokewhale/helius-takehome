@@ -25,12 +25,13 @@ import {
   updatePagination,
   getBackoffDelay,
 } from '../utils';
-import { insertTransfer } from '../data';
+import { insertTransfer, loadBackfillCheckpoint, saveBackfillCheckpoint } from '../data';
 import logger from '../logger';
 import { config } from '../config';
 
 const BASE_URL = 'https://api-mainnet.helius-rpc.com/v0';
 const RPC_URL = 'https://mainnet.helius-rpc.com';
+const BACKFILL_SERVICE = 'backfiller';
 
 // Module-level state
 let useGetTransactionsForAddress = false;
@@ -40,21 +41,89 @@ let useGetTransactionsForAddress = false;
  */
 export async function initialize(): Promise<void> {
   logger.info('✅ Backfiller ready (using pooled DB connections)');
+  
+  if (!config.enableBackfill) {
+    logger.warn('⚠️  Backfill is disabled via ENABLE_BACKFILL feature flag');
+  }
+}
+
+/**
+ * Get backfill date range from config or defaults
+ */
+function getBackfillDateRange(): { start: Date; end: Date } {
+  let startDate: Date;
+  let endDate: Date;
+
+  if (config.backfillStartDate) {
+    startDate = new Date(config.backfillStartDate);
+  } else if (config.backfillDays) {
+    const range = createDateRange(config.backfillDays);
+    startDate = range.start;
+  } else {
+    // Default to 30 days
+    const range = createDateRange(30);
+    startDate = range.start;
+  }
+
+  if (config.backfillEndDate) {
+    endDate = new Date(config.backfillEndDate);
+  } else {
+    endDate = new Date(); // Now
+  }
+
+  return { start: startDate, end: endDate };
 }
 
 /**
  * Main backfill function - Mint-centric approach
+ * Uses config parameters and supports recovery from checkpoints
  */
 export async function backfillLast30Days(): Promise<void> {
-  const { start: startDate, end: endDate } = createDateRange(30);
+  if (!config.enableBackfill) {
+    logger.warn('⚠️  Backfill is disabled via ENABLE_BACKFILL feature flag');
+    return;
+  }
+
+  const { start: startDate, end: endDate } = getBackfillDateRange();
 
   logger.info({ startDate, endDate }, '📅 Backfilling');
   logger.info('🔄 Using mint-centric approach:\n');
 
   for (const tokenMint of config.majorTokenMints) {
-    logger.info({ tokenMint: tokenMint.substring(0, 8) }, '🪙 Processing token mint');
-    await backfillTokenMintCentric(tokenMint, startDate, endDate);
-    await delay(1000);
+    try {
+      logger.info({ tokenMint: tokenMint.substring(0, 8) }, '🪙 Processing token mint');
+      
+      // Check for existing checkpoint (recovery)
+      const checkpointDate = await loadBackfillCheckpoint(BACKFILL_SERVICE, tokenMint);
+      let actualStartDate = startDate;
+      
+      if (checkpointDate) {
+        if (checkpointDate >= endDate) {
+          logger.info({ 
+            checkpointDate, 
+            endDate 
+          }, '📌 Checkpoint is at or past end date, skipping this token mint');
+          continue; // Skip this token mint, already completed
+        }
+        if (checkpointDate > startDate && checkpointDate < endDate) {
+          logger.info({ 
+            checkpointDate, 
+            originalStartDate: startDate 
+          }, '📌 Found checkpoint, resuming from checkpoint date');
+          actualStartDate = checkpointDate;
+        }
+      }
+      
+      await backfillTokenMintCentric(tokenMint, actualStartDate, endDate);
+      
+      // Save checkpoint after successful completion
+      await saveBackfillCheckpoint(BACKFILL_SERVICE, tokenMint, endDate);
+      
+      await delay(1000);
+    } catch (error) {
+      logger.error({ err: error, tokenMint }, '❌ Error backfilling token mint, continuing to next');
+      // Continue with next token mint even if one fails
+    }
   }
 
   logger.info('✅ Backfill completed!');
@@ -62,22 +131,59 @@ export async function backfillLast30Days(): Promise<void> {
 
 /**
  * Backfill for a specific account address
+ * Uses config parameters and supports recovery from checkpoints
  */
 export async function backfillAccount(
   accountAddress: string,
-  days: number = 30
+  days?: number
 ): Promise<void> {
-  const { start: startDate, end: endDate } = createDateRange(days);
+  if (!config.enableBackfill) {
+    logger.warn('⚠️  Backfill is disabled via ENABLE_BACKFILL feature flag');
+    return;
+  }
+
+  // Use config days if not provided
+  const backfillDays = days || config.backfillDays || 30;
+  const { start: startDate, end: endDate } = createDateRange(backfillDays);
 
   logger.info({ accountAddress, startDate, endDate }, '📅 Backfilling account');
 
-  const totalTransfers = await backfillAccountTransactions(
-    accountAddress,
-    startDate,
-    endDate
-  );
+  // Check for existing checkpoint (recovery)
+  const checkpointDate = await loadBackfillCheckpoint(BACKFILL_SERVICE, accountAddress);
+  let actualStartDate = startDate;
+  
+  if (checkpointDate) {
+    if (checkpointDate >= endDate) {
+      logger.info({ 
+        checkpointDate, 
+        endDate 
+      }, '📌 Checkpoint is at or past end date, backfill already completed');
+      return; // Already completed
+    }
+    if (checkpointDate > startDate && checkpointDate < endDate) {
+      logger.info({ 
+        checkpointDate, 
+        originalStartDate: startDate 
+      }, '📌 Found checkpoint, resuming from checkpoint date');
+      actualStartDate = checkpointDate;
+    }
+  }
 
-  logger.info({ totalTransfers }, '✅ Backfill completed');
+  try {
+    const totalTransfers = await backfillAccountTransactions(
+      accountAddress,
+      actualStartDate,
+      endDate
+    );
+
+    // Save checkpoint after successful completion
+    await saveBackfillCheckpoint(BACKFILL_SERVICE, accountAddress, endDate);
+
+    logger.info({ totalTransfers }, '✅ Backfill completed');
+  } catch (error) {
+    logger.error({ err: error, accountAddress }, '❌ Error backfilling account');
+    throw error;
+  }
 }
 
 /**
@@ -116,9 +222,15 @@ async function backfillTokenMintCentric(
           tokenMint
         );
         totalTransfers += transfers;
+        
+        // Save checkpoint after each account (for recovery)
+        await saveBackfillCheckpoint(BACKFILL_SERVICE, tokenMint, endDate);
+        
         await delay(200); // Rate limiting
       } catch (error: any) {
         logger.error({ err: error, account }, '❌ Error processing account');
+        // Save checkpoint even on error to resume from this point
+        await saveBackfillCheckpoint(BACKFILL_SERVICE, tokenMint, endDate).catch(() => {});
         continue;
       }
     }
@@ -174,6 +286,12 @@ async function backfillTokenDirect(
         tokenMint
       );
       totalTransfers += transfers;
+
+      // Save checkpoint after each page (for recovery)
+      const latestDate = filteredTransactions.length > 0 
+        ? new Date(Math.max(...filteredTransactions.map(t => t.timestamp * 1000)))
+        : endDate;
+      await saveBackfillCheckpoint(BACKFILL_SERVICE, tokenMint, latestDate).catch(() => {});
 
       // Update pagination cursor
       const { before: newBefore, shouldStop } = updatePagination(
@@ -382,6 +500,14 @@ async function backfillAccountWithGetTransactionsForAddress(
       );
       totalTransfers += transfers;
 
+      // Save checkpoint after each page (for recovery)
+      if (transactions.length > 0) {
+        const latestTimestamp = Math.max(...transactions.map((t: any) => t.blockTime || t.timestamp || 0));
+        const latestDate = new Date(latestTimestamp * 1000);
+        const checkpointId = filterMint || accountAddress;
+        await saveBackfillCheckpoint(BACKFILL_SERVICE, checkpointId, latestDate).catch(() => {});
+      }
+
       // Check if we have more pages
       if (!paginationToken) {
         hasMore = false;
@@ -453,6 +579,14 @@ async function backfillAccountWithEnhancedAPI(
         filterMint
       );
       totalTransfers += transfers;
+
+      // Save checkpoint after each page (for recovery)
+      if (filteredTransactions.length > 0) {
+        const latestTimestamp = Math.max(...filteredTransactions.map((t: any) => t.timestamp || 0));
+        const latestDate = new Date(latestTimestamp * 1000);
+        const checkpointId = filterMint || accountAddress;
+        await saveBackfillCheckpoint(BACKFILL_SERVICE, checkpointId, latestDate).catch(() => {});
+      }
 
       // Update pagination cursor
       const { before: newBefore, shouldStop } = updatePagination(

@@ -103,3 +103,49 @@ export async function saveCheckpoint(
   );
 }
 
+/**
+ * Load backfill checkpoint (date-based)
+ * Returns the last processed date for a backfill operation
+ */
+export async function loadBackfillCheckpoint(
+  service: string,
+  identifier: string // e.g., token mint or account address
+): Promise<Date | null> {
+  const checkpointKey = `${service}:${identifier}`;
+  const result = await query(
+    `SELECT timestamp FROM checkpoints 
+     WHERE service = $1 
+     ORDER BY timestamp DESC 
+     LIMIT 1`,
+    [checkpointKey]
+  );
+  
+  if (result.rows.length > 0) {
+    return result.rows[0].timestamp;
+  }
+  return null;
+}
+
+/**
+ * Save backfill checkpoint (date-based)
+ * Stores the last processed date for a backfill operation
+ */
+export async function saveBackfillCheckpoint(
+  service: string,
+  identifier: string, // e.g., token mint or account address
+  lastProcessedDate: Date
+): Promise<void> {
+  const checkpointKey = `${service}:${identifier}`;
+  // Use slot field to store a timestamp representation (for compatibility)
+  // Store as milliseconds since epoch
+  const slot = Math.floor(lastProcessedDate.getTime() / 1000);
+  
+  await query(
+    `INSERT INTO checkpoints (service, slot, timestamp)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (service) 
+     DO UPDATE SET slot = $2, timestamp = $3`,
+    [checkpointKey, slot, lastProcessedDate]
+  );
+}
+
