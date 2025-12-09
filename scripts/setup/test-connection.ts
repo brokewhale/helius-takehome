@@ -6,6 +6,7 @@
 import 'dotenv/config';
 import { Client } from 'pg';
 import axios from 'axios';
+import { config } from '../../src/config';
 
 async function testDatabase() {
   const dbUrl = process.env.DATABASE_URL;
@@ -41,7 +42,7 @@ async function testHeliusAPI() {
   try {
     // Test Helius RPC endpoint
     const response = await axios.post(
-      `https://mainnet.helius-rpc.com/?api-key=${apiKey}`,
+      `${config.rpcUrl}/?api-key=${apiKey}`,
       {
         jsonrpc: '2.0',
         id: 1,

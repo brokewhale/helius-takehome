@@ -6,6 +6,7 @@ import 'dotenv/config';
 import { Client } from 'pg';
 import Redis from 'ioredis';
 import axios from 'axios';
+import { config } from '../../src/config';
 
 async function checkSetup() {
   console.log('🔍 Checking system setup...\n');
@@ -73,7 +74,7 @@ async function checkSetup() {
   console.log('\n🌐 Helius API:');
   try {
     const response = await axios.post(
-      `https://mainnet.helius-rpc.com/?api-key=${process.env.HELIUS_API_KEY}`,
+      `${config.rpcUrl}/?api-key=${process.env.HELIUS_API_KEY}`,
       {
         jsonrpc: '2.0',
         id: 1,
@@ -89,9 +90,9 @@ async function checkSetup() {
   // Test transaction fetch
   console.log('\n📥 Testing Transaction Fetch:');
   try {
-    const tokenMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'; // USDC
+    const tokenMint = config.majorTokenMints[0]; // Use first token from config
     const response = await axios.get(
-      `https://api-mainnet.helius-rpc.com/v0/addresses/${tokenMint}/transactions`,
+      `${config.apiBaseUrl}/addresses/${tokenMint}/transactions`,
       {
         params: {
           'api-key': process.env.HELIUS_API_KEY,

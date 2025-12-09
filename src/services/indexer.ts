@@ -24,8 +24,8 @@ import { insertTransfer, loadCheckpoint, saveCheckpoint } from '../data';
 import logger from '../logger';
 import { config } from '../config';
 
-const RPC_URL = 'https://mainnet.helius-rpc.com';
-const BASE_URL = 'https://api-mainnet.helius-rpc.com/v0';
+const RPC_URL = config.rpcUrl;
+const BASE_URL = config.apiBaseUrl;
 
 // Module-level state
 let lastProcessedSlot: number | null = null;
@@ -349,6 +349,7 @@ async function startPolling(): Promise<void> {
           logger.debug({ tokenMint: tokenMint.substring(0, 8) }, '🔍 Checking token');
 
           // Use Helius RPC endpoint with Enhanced Transactions API
+          // Increased timeout for devnet (30 seconds)
           const response = await axios.get(
             `${BASE_URL}/addresses/${tokenMint}/transactions`,
             {
@@ -357,7 +358,7 @@ async function startPolling(): Promise<void> {
                 type: 'TRANSFER',
                 limit: 100,
               },
-              timeout: 10000,
+              timeout: 30000, // 30 seconds for devnet
             }
           );
 

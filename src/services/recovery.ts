@@ -22,8 +22,8 @@ import { query } from '../db';
 import logger from '../logger';
 import { config } from '../config';
 
-const BASE_URL = 'https://api-mainnet.helius-rpc.com/v0';
-const RPC_URL = 'https://mainnet.helius-rpc.com';
+const BASE_URL = config.apiBaseUrl;
+const RPC_URL = config.rpcUrl;
 
 /**
  * Recover missing data between last checkpoint and current time
@@ -214,7 +214,7 @@ async function fetchTransactions(
   }
 
   try {
-    const response = await axios.get(url, { params, timeout: 30000 });
+    const response = await axios.get(url, { params, timeout: 30000 }); // 30 seconds timeout
     return response.data || [];
   } catch (error) {
     if (axios.isAxiosError(error)) {

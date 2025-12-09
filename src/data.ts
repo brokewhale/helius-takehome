@@ -46,6 +46,28 @@ function toLocalTimestamp(date: Date): string {
   return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}.${milliseconds}`;
 }
 
+/**
+ * Ensure token exists in tokens table (idempotent)
+ * Returns the token symbol
+ */
+async function ensureTokenExists(tokenMint: string, decimals: number): Promise<string> {
+  // Try to insert (will be ignored if exists)
+  await query(
+    `INSERT INTO tokens (mint_address, symbol, name, decimals)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (mint_address) DO NOTHING`,
+    [tokenMint, 'UNKNOWN', 'Unknown Token', decimals]
+  );
+  
+  // Fetch the symbol (either newly inserted or existing)
+  const result = await query(
+    `SELECT symbol FROM tokens WHERE mint_address = $1`,
+    [tokenMint]
+  );
+  
+  return result.rows[0]?.symbol || 'UNKNOWN';
+}
+
 export async function insertTransfer(
   transfer: TokenTransfer
 ): Promise<QueryResult<any>> {
@@ -57,16 +79,28 @@ export async function insertTransfer(
   // Convert Date to local timezone string before storing
   const localTimestamp = toLocalTimestamp(date);
   
+  // Get token symbol (use provided symbol or fetch from DB)
+  let tokenSymbol = transfer.tokenSymbol;
+  if (!tokenSymbol) {
+    try {
+      tokenSymbol = await ensureTokenExists(transfer.tokenMint, transfer.decimals);
+    } catch (error) {
+      // Fallback to 'UNKNOWN' if fetch fails
+      tokenSymbol = 'UNKNOWN';
+    }
+  }
+  
   return query(
     `INSERT INTO token_transfers 
-     (signature, slot, timestamp, token_mint, from_account, to_account, amount, decimals, fee, data_source)
-     VALUES ($1, $2, $3::timestamp, $4, $5, $6, $7, $8, $9, $10)
+     (signature, slot, timestamp, token_mint, token_symbol, from_account, to_account, amount, decimals, fee, data_source)
+     VALUES ($1, $2, $3::timestamp, $4, $5, $6, $7, $8, $9, $10, $11)
      ON CONFLICT (signature) DO NOTHING`,
     [
       transfer.signature,
       transfer.slot,
       localTimestamp,
       transfer.tokenMint,
+      tokenSymbol,
       transfer.fromAccount,
       transfer.toAccount,
       transfer.amount,

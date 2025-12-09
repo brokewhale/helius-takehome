@@ -23,6 +23,7 @@ export interface TokenTransfer {
   slot: number;
   timestamp: Date;
   tokenMint: string;
+  tokenSymbol?: string; // Token symbol (e.g., 'USDC', 'USDT', 'SOL')
   fromAccount: string;
   toAccount: string;
   amount: string; // Using string to handle large numbers

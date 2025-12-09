@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS tokens (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
--- Insert some common tokens
+-- Insert some common tokens (mainnet)
 INSERT INTO tokens (mint_address, symbol, name, decimals) VALUES
     ('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'USDC', 'USD Coin', 6)
 ON CONFLICT (mint_address) DO NOTHING;
@@ -23,6 +23,15 @@ INSERT INTO tokens (mint_address, symbol, name, decimals) VALUES
     ('So11111111111111111111111111111111111111112', 'SOL', 'Wrapped SOL', 9)
 ON CONFLICT (mint_address) DO NOTHING;
 
+-- Insert devnet tokens
+INSERT INTO tokens (mint_address, symbol, name, decimals) VALUES
+    ('Gh9ZwEmdLJ8DscKNTkTqPbNwLNNBjuSzaG9Vp2KGtKJr', 'USDC', 'USD Coin (Devnet)', 6)
+ON CONFLICT (mint_address) DO NOTHING;
+
+INSERT INTO tokens (mint_address, symbol, name, decimals) VALUES
+    ('4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', 'USDT', 'Tether USD (Devnet)', 6)
+ON CONFLICT (mint_address) DO NOTHING;
+
 -- Token transfers table
 -- Note: For production, consider partitioning by timestamp for better performance
 CREATE TABLE IF NOT EXISTS token_transfers (
@@ -31,6 +40,7 @@ CREATE TABLE IF NOT EXISTS token_transfers (
     slot BIGINT NOT NULL,
     timestamp TIMESTAMP NOT NULL,
     token_mint VARCHAR(44) NOT NULL REFERENCES tokens(mint_address),
+    token_symbol VARCHAR(10), -- Denormalized for faster queries
     from_account VARCHAR(44) NOT NULL,
     to_account VARCHAR(44) NOT NULL,
     amount NUMERIC(36, 9) NOT NULL,
@@ -62,7 +72,7 @@ CREATE INDEX IF NOT EXISTS idx_transfers_data_source
 
 -- Checkpoint table for recovery
 CREATE TABLE IF NOT EXISTS checkpoints (
-    service VARCHAR(50) PRIMARY KEY,
+    service VARCHAR(200) PRIMARY KEY,
     slot BIGINT NOT NULL,
     timestamp TIMESTAMP NOT NULL
 );
@@ -77,6 +87,40 @@ BEGIN
         ALTER TABLE token_transfers ADD COLUMN data_source VARCHAR(20) NOT NULL DEFAULT 'streamed';
         CREATE INDEX IF NOT EXISTS idx_transfers_data_source 
             ON token_transfers(data_source, timestamp DESC);
+    END IF;
+END $$;
+
+-- Migration: Increase service column size to accommodate longer checkpoint keys
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name = 'checkpoints' 
+        AND column_name = 'service' 
+        AND character_maximum_length < 200
+    ) THEN
+        ALTER TABLE checkpoints ALTER COLUMN service TYPE VARCHAR(200);
+    END IF;
+END $$;
+
+-- Migration: Add token_symbol column to token_transfers if it doesn't exist
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name = 'token_transfers' AND column_name = 'token_symbol'
+    ) THEN
+        ALTER TABLE token_transfers ADD COLUMN token_symbol VARCHAR(10);
+        
+        -- Backfill existing records with symbol from tokens table
+        UPDATE token_transfers tt
+        SET token_symbol = t.symbol
+        FROM tokens t
+        WHERE tt.token_mint = t.mint_address;
+        
+        -- Create index for faster queries by symbol
+        CREATE INDEX IF NOT EXISTS idx_transfers_token_symbol 
+            ON token_transfers(token_symbol, timestamp DESC);
     END IF;
 END $$;
 
