@@ -105,6 +105,7 @@ npm run check-setup
 ```
 
 This will check:
+
 - ✅ Database connection
 - ✅ Helius API connection
 - ✅ Redis connection (if enabled)
@@ -123,11 +124,13 @@ This will fetch the last 30 days of token transfer data for major tokens (USDC, 
 #### Option B: Start Real-time Indexing
 
 **Without message queue (simple mode):**
+
 ```bash
 npm start
 ```
 
 **With message queue (recommended for production):**
+
 ```bash
 # Terminal 1: Start indexer
 npm start
@@ -167,6 +170,7 @@ Helius API → Indexer → Redis Queue → Worker → Database
 ```
 
 **Benefits:**
+
 - Prevents data loss during database outages
 - Decouples indexing from database writes
 - Automatic recovery of crashed workers
@@ -237,12 +241,14 @@ The message queue system prevents data loss when the database is unavailable. In
 ### How It Works
 
 #### 1. Ingestion (Indexer)
+
 - Polls Helius API for new transactions
 - **Immediately** enqueues transactions to Redis (non-blocking)
 - Never waits for database writes
 - Continues working even if DB is down
 
 #### 2. Queue (Redis)
+
 - Stores transactions in a list
 - Implements **peek & lock** pattern:
   - Worker "peeks" at next message
@@ -251,6 +257,7 @@ The message queue system prevents data loss when the database is unavailable. In
   - If processing fails → lock expires → message becomes visible again
 
 #### 3. Processing (Worker)
+
 - Continuously processes messages from queue
 - Writes to database with retry logic
 - If DB is down → retries with exponential backoff
@@ -261,17 +268,20 @@ The message queue system prevents data loss when the database is unavailable. In
 #### 1. Install Redis
 
 **macOS (Homebrew):**
+
 ```bash
 brew install redis
 brew services start redis
 ```
 
 **Docker:**
+
 ```bash
 docker run -d -p 6379:6379 --name redis redis:latest
 ```
 
 **Linux:**
+
 ```bash
 sudo apt-get install redis-server
 sudo systemctl start redis
@@ -280,6 +290,7 @@ sudo systemctl start redis
 #### 2. Configure Environment
 
 Add to your `.env` file:
+
 ```bash
 USE_QUEUE=true
 REDIS_URL=redis://localhost:6379
@@ -288,11 +299,13 @@ REDIS_URL=redis://localhost:6379
 #### 3. Start Services
 
 **Terminal 1 - Start Indexer (Ingester):**
+
 ```bash
 npm start
 ```
 
 **Terminal 2 - Start Worker (Processor):**
+
 ```bash
 npm run worker
 ```
@@ -302,21 +315,24 @@ npm run worker
 ✅ **Zero Data Loss** - Transactions are queued even if DB is down  
 ✅ **Decoupling** - Indexer and database are completely decoupled  
 ✅ **Resilience** - Worker crashes? Locks expire, messages retry  
-✅ **Scalability** - Run multiple workers for parallel processing  
+✅ **Scalability** - Run multiple workers for parallel processing
 
 ### Monitoring
 
 **Check Queue Size:**
+
 ```bash
 redis-cli LLEN token_transfers:queue
 ```
 
 **Check Processing Count:**
+
 ```bash
 redis-cli KEYS token_transfers:processing:*
 ```
 
 **Monitor Queue in Real-Time:**
+
 ```bash
 redis-cli MONITOR
 ```
@@ -324,6 +340,7 @@ redis-cli MONITOR
 ### Testing the System
 
 **Test Normal Operation:**
+
 ```bash
 # Terminal 1: Start indexer
 npm start
@@ -335,6 +352,7 @@ npm run worker
 ```
 
 **Test DB Failure Recovery:**
+
 ```bash
 # Start both services
 npm start  # Terminal 1
@@ -355,10 +373,12 @@ docker start solana-postgres
 ### Configuration
 
 **Queue Settings** (edit `src/queue.ts`):
+
 - `lockTimeout`: How long a message is locked (default: 30 seconds)
 - `queueKey`: Redis key for queue (default: `token_transfers:queue`)
 
 **Worker Settings** (edit `src/worker.ts`):
+
 - `maxRetries`: Maximum retry attempts (default: 5)
 - `processingInterval`: How often to check queue (default: 100ms)
 
@@ -373,11 +393,13 @@ The system includes automatic fallback to direct database writes when Redis is u
 ### How It Works
 
 **Normal Operation (Redis Available):**
+
 ```
 Helius API → Indexer → Redis Queue → Worker → Database
 ```
 
 **Fallback Mode (Redis Down):**
+
 ```
 Helius API → Indexer → Database (direct write)
 ```
@@ -394,6 +416,7 @@ The indexer automatically detects Redis failures:
 ### Fallback Triggers
 
 Fallback mode activates when:
+
 - Redis connection fails on startup
 - Redis times out during enqueue (2 seconds)
 - Redis health check fails
@@ -402,6 +425,7 @@ Fallback mode activates when:
 ### Automatic Recovery
 
 When Redis recovers:
+
 - Health check detects Redis is back
 - Automatically switches back to queue mode
 - Logs the recovery event
@@ -410,25 +434,29 @@ When Redis recovers:
 ### Status Messages
 
 **Normal Mode:**
+
 ```
-✅ Message queue enabled - current queue size: 0
+Message queue enabled - current queue size: 0
 ```
 
 **Fallback Mode:**
+
 ```
-⚠️  Redis unavailable - switching to fallback mode (direct DB writes)
-💡 Data will be written directly to database until Redis recovers
-✅ Connected to database for fallback mode
+Redis unavailable - switching to fallback mode (direct DB writes)
+Data will be written directly to database until Redis recovers
+Connected to database for fallback mode
 ```
 
 **Recovery:**
+
 ```
-✅ Redis recovered - switching back to queue mode
+Redis recovered - switching back to queue mode
 ```
 
 ### Testing the Fallback
 
 **Test Scenario 1: Redis Down on Startup**
+
 ```bash
 # Stop Redis
 redis-cli shutdown
@@ -439,11 +467,12 @@ docker stop redis
 npm start
 
 # Should see:
-# ⚠️  Redis unavailable - switching to fallback mode
-# ✅ Connected to database for fallback mode
+# Redis unavailable - switching to fallback mode
+# Connected to database for fallback mode
 ```
 
 **Test Scenario 2: Redis Goes Down During Operation**
+
 ```bash
 # Start indexer and worker
 npm start  # Terminal 1
@@ -459,6 +488,7 @@ redis-cli shutdown
 ```
 
 **Test Scenario 3: Redis Recovery**
+
 ```bash
 # With Redis down (fallback mode active)
 # Restart Redis
@@ -476,17 +506,18 @@ docker start redis
 ✅ **Automatic**: No manual intervention needed  
 ✅ **Transparent**: Clear logging of mode switches  
 ✅ **Resilient**: Handles Redis outages gracefully  
-✅ **Self-Healing**: Automatically recovers when Redis comes back  
+✅ **Self-Healing**: Automatically recovers when Redis comes back
 
 ### Summary
 
 The system now handles **all failure scenarios**:
+
 - ✅ Database down → Queue buffers (worker handles)
 - ✅ Worker down → Queue buffers (auto-recovery)
 - ✅ Redis down → Direct DB writes (fallback mode)
 - ✅ All up → Normal queue operation
 
-**Result: Zero data loss in all scenarios!** 🎉
+**Result: Zero data loss in all scenarios!**
 
 ---
 
@@ -497,10 +528,12 @@ The system now handles **all failure scenarios**:
 **Single Table with `data_source` Field** ✅
 
 All data (streamed + backfilled) is stored in the `token_transfers` table with a `data_source` field that distinguishes:
+
 - `'streamed'` - Real-time data from the indexer
 - `'backfilled'` - Historical data from backfilling
 
 **Why Single Table?**
+
 - ✅ Simple queries: `SELECT * FROM token_transfers WHERE data_source = 'backfilled'`
 - ✅ Easy to combine streamed and backfilled data
 - ✅ Single table to manage
@@ -508,6 +541,7 @@ All data (streamed + backfilled) is stored in the `token_transfers` table with a
 - ✅ Same schema for both data types
 
 **Query Examples:**
+
 ```sql
 -- Get only backfilled data
 SELECT * FROM token_transfers WHERE data_source = 'backfilled';
@@ -529,6 +563,7 @@ The backfiller **automatically** tries the best available API method:
 #### 1. First Attempt: `getTransactionsForAddress` RPC (Paid Plan)
 
 **Automatically tries this first** because it offers:
+
 - ✅ Time-based filtering at API level
 - ✅ Status filtering (succeeded/failed)
 - ✅ Chronological sorting
@@ -536,17 +571,20 @@ The backfiller **automatically** tries the best available API method:
 - ✅ Better pagination with `paginationToken`
 
 **Requirements:**
+
 - Developer plan or higher (100 credits per request)
 - See: https://www.helius.dev/docs/rpc/gettransactionsforaddress
 
 #### 2. Automatic Fallback: Enhanced Transactions API (Free Plan)
 
 **If `getTransactionsForAddress` fails** (after retries), the system **automatically falls back** to:
+
 - Enhanced Transactions API (`/v0/addresses/{address}/transactions`)
 - Works with free Helius plan
 - Filters by date in code (API doesn't support `until` parameter)
 
 **Fallback Triggers:**
+
 - Method not available (requires paid plan)
 - 403 Forbidden errors
 - 401 Unauthorized errors
@@ -559,6 +597,7 @@ The backfiller **automatically** tries the best available API method:
 Backfill token transfers for a specific account address:
 
 **Usage:**
+
 ```bash
 # Backfill last 30 days for a specific account
 npm start -- --backfill-account=ACCOUNT_ADDRESS
@@ -568,6 +607,7 @@ npm start -- --backfill-account=ACCOUNT_ADDRESS --days=7
 ```
 
 **What It Does:**
+
 - Fetches transaction signatures for the account using `getTransactionsForAddress`
 - Gets enhanced transaction details via `/v0/transactions` endpoint
 - Extracts `tokenTransfers` from the response
@@ -579,12 +619,14 @@ npm start -- --backfill-account=ACCOUNT_ADDRESS --days=7
 Backfill transfers for token mints using the mint-centric approach:
 
 **Usage:**
+
 ```bash
 # Backfill last 30 days for all major tokens (mint-centric)
 npm run backfill
 ```
 
 **What It Does:**
+
 - For each major token mint (USDC, USDT, SOL):
   1. Fetches all token accounts that hold that token
   2. Processes top 100 accounts (configurable)
@@ -594,17 +636,18 @@ npm run backfill
 
 **Comparison:**
 
-| Feature | Account-Specific | Mint-Centric |
-|---------|------------------|--------------|
-| **Use Case** | Single account analysis | Comprehensive token history |
-| **Scope** | One account | All accounts holding the token |
-| **Data Volume** | Limited to account | Can be very large |
-| **Speed** | Fast | Slower (processes many accounts) |
-| **Best For** | Wallet analysis, specific addresses | General token transfer history |
+| Feature         | Account-Specific                    | Mint-Centric                     |
+| --------------- | ----------------------------------- | -------------------------------- |
+| **Use Case**    | Single account analysis             | Comprehensive token history      |
+| **Scope**       | One account                         | All accounts holding the token   |
+| **Data Volume** | Limited to account                  | Can be very large                |
+| **Speed**       | Fast                                | Slower (processes many accounts) |
+| **Best For**    | Wallet analysis, specific addresses | General token transfer history   |
 
 ### How It Works
 
 **Automatic Fallback Flow:**
+
 ```
 1. Try getTransactionsForAddress RPC
    ↓
@@ -618,6 +661,7 @@ npm run backfill
 ```
 
 **Retry Logic:**
+
 - **Max retries:** 3 attempts
 - **Backoff:** Exponential (1s, 2s, 4s)
 - **Permanent errors:** Immediately fallback (403, 401, method not available)
@@ -626,30 +670,32 @@ npm run backfill
 ### Example Output
 
 **With Paid Plan (getTransactionsForAddress works):**
+
 ```
-📥 Running account-specific backfill for: NcLasxSu3sq921FhBniNniiQVzjSVcQk56nB26WTqG7
-  💡 Will automatically try getTransactionsForAddress first, fallback to Enhanced API if needed
-✅ Database connected for backfilling
-📅 Backfilling account NcLasxSu3sq921FhBniNniiQVzjSVcQk56nB26WTqG7
-  🔷 Trying getTransactionsForAddress RPC (paid plan feature)...
-    📄 Got 100 transactions
-    📄 Got 95 transactions
-  ✅ Backfill completed: 195 token transfers stored (marked as 'backfilled')
+Running account-specific backfill for: NcLasxSu3sq921FhBniNniiQVzjSVcQk56nB26WTqG7
+  Will automatically try getTransactionsForAddress first, fallback to Enhanced API if needed
+Database connected for backfilling
+Backfilling account NcLasxSu3sq921FhBniNniiQVzjSVcQk56nB26WTqG7
+  Trying getTransactionsForAddress RPC (paid plan feature)...
+    Got 100 transactions
+    Got 95 transactions
+  Backfill completed: 195 token transfers stored (marked as 'backfilled')
 ```
 
 **With Free Plan (automatic fallback):**
+
 ```
-📥 Running account-specific backfill for: NcLasxSu3sq921FhBniNniiQVzjSVcQk56nB26WTqG7
-  💡 Will automatically try getTransactionsForAddress first, fallback to Enhanced API if needed
-✅ Database connected for backfilling
-📅 Backfilling account NcLasxSu3sq921FhBniNniiQVzjSVcQk56nB26WTqG7
-  🔷 Trying getTransactionsForAddress RPC (paid plan feature)...
-  ⚠️  getTransactionsForAddress not available or failed after 1 attempts
-  🔄 Falling back to Enhanced Transactions API (free plan compatible)...
-  🔷 Using Enhanced Transactions API (free plan compatible)
-    📄 Got 96 transactions
-    ✅ Filtered: 96 of 96 in date range
-  ✅ Backfill completed: 96 token transfers stored (marked as 'backfilled')
+Running account-specific backfill for: NcLasxSu3sq921FhBniNniiQVzjSVcQk56nB26WTqG7
+  Will automatically try getTransactionsForAddress first, fallback to Enhanced API if needed
+Database connected for backfilling
+Backfilling account NcLasxSu3sq921FhBniNniiQVzjSVcQk56nB26WTqG7
+  Trying getTransactionsForAddress RPC (paid plan feature)...
+  getTransactionsForAddress not available or failed after 1 attempts
+  Falling back to Enhanced Transactions API (free plan compatible)...
+  Using Enhanced Transactions API (free plan compatible)
+    Got 96 transactions
+    Filtered: 96 of 96 in date range
+  Backfill completed: 96 token transfers stored (marked as 'backfilled')
 ```
 
 ### Benefits
@@ -688,6 +734,7 @@ npm run check-dates
 ```
 
 This will show:
+
 - What date range you requested
 - What date range you actually got
 - How many days of data are missing
@@ -697,12 +744,14 @@ This will show:
 #### Option 1: Use Paid Plan with `getTransactionsForAddress` (Recommended)
 
 The system **automatically tries** `getTransactionsForAddress` RPC first, which:
+
 - ✅ Supports unlimited historical data
 - ✅ Has time-based filtering at API level
 - ✅ Better pagination
-- ❌ Requires Developer plan or higher (100 credits per request)
+- Requires Developer plan or higher (100 credits per request)
 
 **How it works:**
+
 - System automatically tries `getTransactionsForAddress` first
 - If you have a paid plan, it will use this and get full 30 days
 - If you're on free plan, it automatically falls back to Enhanced API
@@ -717,6 +766,7 @@ npm start -- --backfill-account=YOUR_ADDRESS --days=7
 ```
 
 **Strategy:**
+
 - Run backfills daily
 - Each day captures the last 4-7 days
 - Over time, you'll accumulate a longer history
@@ -735,11 +785,12 @@ Some accounts may have more recent transaction history available.
 ### Recommendations
 
 1. **For Take-Home Exercise**: Document this limitation and explain that:
+
    - The system works correctly with available data
    - Free plan limitations prevent deep historical access
    - Paid plan would provide full historical data
 
-2. **For Production**: 
+2. **For Production**:
    - Use paid plan for historical backfills
    - Or implement daily scheduled backfills to accumulate history
    - Consider using `getTransactionsForAddress` when available
@@ -747,17 +798,20 @@ Some accounts may have more recent transaction history available.
 ### Technical Details
 
 The Enhanced Transactions API endpoint:
+
 ```
 GET /v0/addresses/{address}/transactions?type=TRANSFER
 ```
 
 **Limitations:**
+
 - No `limit` parameter support
 - No `until` parameter support (date filtering done in code)
 - Returns default page size (typically 50-100 transactions)
 - Only recent transactions (4-7 days) available on free plan
 
 **Pagination:**
+
 - Uses `before` parameter with transaction signature
 - Limited to ~100 pages in code (safety limit)
 - May hit API limits before reaching requested date range
@@ -775,10 +829,10 @@ npm run query
 
 # Query specific date range
 psql $DATABASE_URL -c "
-  SELECT DATE(timestamp) as date, COUNT(*) 
-  FROM token_transfers 
+  SELECT DATE(timestamp) as date, COUNT(*)
+  FROM token_transfers
   WHERE data_source = 'backfilled'
-  GROUP BY DATE(timestamp) 
+  GROUP BY DATE(timestamp)
   ORDER BY date DESC;
 "
 ```
@@ -842,7 +896,7 @@ LIMIT 100;
 
 ```sql
 -- Transfer volume by token for last 7 days
-SELECT 
+SELECT
     t.symbol,
     COUNT(*) as transfer_count,
     SUM(tt.amount) as total_volume
@@ -868,7 +922,7 @@ LIMIT 100;
 
 ```sql
 -- See breakdown of streamed vs backfilled data
-SELECT 
+SELECT
     data_source,
     COUNT(*) as count,
     MIN(timestamp) as earliest,
@@ -976,6 +1030,7 @@ npm run dev
 ### Rate Limiting
 
 If you encounter rate limiting:
+
 - Increase delays in `backfiller.ts`
 - Process fewer tokens concurrently
 - Consider upgrading your Helius plan
@@ -1046,6 +1101,7 @@ The codebase follows best practices for maintainability and quality:
 ### Shared Utilities (`src/utils.ts`)
 
 Centralized utilities with reusable functions:
+
 - `parseTimestamp()` - Unified timestamp parsing
 - `createDateRange()` - Simple date range creation
 - `filterByDate()` - Consistent date filtering
@@ -1086,6 +1142,7 @@ MIT
 ## Support
 
 For issues related to:
+
 - **Helius API**: Check [Helius Documentation](https://docs.helius.dev)
 - **Solana**: Check [Solana Documentation](https://docs.solana.com)
 - **This Project**: Open an issue on GitHub

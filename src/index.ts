@@ -22,21 +22,21 @@ async function main() {
       : null;
 
   if (shouldRecover) {
-    logger.info('🔄 Running recovery...');
+    logger.info('Running recovery...');
     await recovery.recoverFromFailure();
     return;
   }
 
   if (backfillAccount) {
     if (!config.enableBackfill) {
-      logger.error('❌ Backfill is disabled via ENABLE_BACKFILL feature flag');
-      logger.info('💡 Set ENABLE_BACKFILL=true in your .env file to enable');
+      logger.error('Backfill is disabled via ENABLE_BACKFILL feature flag');
+      logger.info('Set ENABLE_BACKFILL=true in your .env file to enable');
       process.exit(1);
     }
 
     logger.info(
       { backfillAccount },
-      '📥 Running account-specific backfill (auto fallback between paid/free APIs)'
+      'Running account-specific backfill (auto fallback between paid/free APIs)'
     );
 
     await backfiller.initialize();
@@ -57,12 +57,12 @@ async function main() {
 
   if (shouldBackfill) {
     if (!config.enableBackfill) {
-      logger.error('❌ Backfill is disabled via ENABLE_BACKFILL feature flag');
-      logger.info('💡 Set ENABLE_BACKFILL=true in your .env file to enable');
+      logger.error('Backfill is disabled via ENABLE_BACKFILL feature flag');
+      logger.info('Set ENABLE_BACKFILL=true in your .env file to enable');
       process.exit(1);
     }
 
-    logger.info('📥 Running backfill (mint-centric approach)...');
+    logger.info('Running backfill (mint-centric approach)...');
 
     await backfiller.initialize();
     await backfiller.backfillLast30Days();
@@ -71,27 +71,27 @@ async function main() {
   }
 
   // Start real-time indexing
-  logger.info('🚀 Starting token transfer indexer...');
+  logger.info('Starting token transfer indexer...');
 
   try {
     await indexer.initialize();
-    logger.info('✅ Indexer initialized, starting stream...');
+    logger.info('Indexer initialized, starting stream...');
     await indexer.startStreaming();
-    logger.info('✅ Stream started successfully');
+    logger.info('Stream started successfully');
   } catch (error: any) {
-    logger.error({ err: error }, '❌ Failed to start indexer');
+    logger.error({ err: error }, 'Failed to start indexer');
     process.exit(1);
   }
 
   // Handle graceful shutdown
   process.on('SIGINT', async () => {
-    logger.info('🛑 Received SIGINT, shutting down...');
+    logger.info('Received SIGINT, shutting down...');
     await indexer.shutdown();
     process.exit(0);
   });
 
   process.on('SIGTERM', async () => {
-    logger.info('🛑 Received SIGTERM, shutting down...');
+    logger.info('Received SIGTERM, shutting down...');
     await indexer.shutdown();
     process.exit(0);
   });
@@ -99,6 +99,6 @@ async function main() {
 
 // Run the application
 main().catch((error) => {
-  logger.error({ err: error }, '❌ Fatal error');
+  logger.error({ err: error }, 'Fatal error');
   process.exit(1);
 });

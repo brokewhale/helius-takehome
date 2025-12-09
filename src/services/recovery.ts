@@ -1,7 +1,7 @@
 /**
- * Recovery Service (functional)
- * 
- * Handles recovery after failures by identifying missing data gaps
+ * Recovery Service
+ *
+ * Recovers missing data after failures by identifying gaps
  * and fetching missing transactions from Helius.
  */
 
@@ -32,48 +32,54 @@ export async function recoverFromFailure(): Promise<void> {
   try {
     const checkpoint = await getLastCheckpoint();
     if (!checkpoint) {
-      logger.warn('⚠️  No checkpoint found, cannot recover');
+      logger.warn('No checkpoint found, cannot recover');
       return;
     }
 
-    logger.info({ 
-      slot: checkpoint.slot, 
-      timestamp: checkpoint.timestamp.toISOString() 
-    }, '🔄 Recovering from checkpoint');
+    logger.info(
+      {
+        slot: checkpoint.slot,
+        timestamp: checkpoint.timestamp.toISOString(),
+      },
+      'Recovering from checkpoint'
+    );
 
     const currentSlot = await getCurrentSlot();
-    logger.info({ currentSlot }, '📊 Current slot');
+    logger.info({ currentSlot }, 'Current slot');
 
     if (checkpoint.slot >= currentSlot) {
-      logger.info('✅ No recovery needed, already up to date');
+      logger.info('No recovery needed, already up to date');
       return;
     }
 
     const gapSlots = currentSlot - checkpoint.slot;
-    logger.info({ gapSlots }, '📈 Gap detected');
+    logger.info({ gapSlots }, 'Gap detected');
 
     // Calculate time range for recovery (from checkpoint time to now)
     const startDate = checkpoint.timestamp;
     const endDate = new Date();
 
-    logger.info({ startDate, endDate }, '📅 Recovering transactions');
+    logger.info({ startDate, endDate }, 'Recovering transactions');
 
     if (config.majorTokenMints.length === 0) {
-      logger.warn('⚠️  No token mints configured, skipping recovery');
+      logger.warn('No token mints configured, skipping recovery');
       return;
     }
 
     let totalRecovered = 0;
     for (const tokenMint of config.majorTokenMints) {
-      logger.info({ tokenMint: tokenMint.substring(0, 8) }, '🪙 Recovering transfers');
+      logger.info(
+        { tokenMint: tokenMint.substring(0, 8) },
+        'Recovering transfers'
+      );
       const count = await recoverTokenTransfers(tokenMint, startDate, endDate);
       totalRecovered += count;
       await delay(1000); // Rate limiting
     }
 
-    logger.info({ totalRecovered }, '✅ Recovery completed');
+    logger.info({ totalRecovered }, 'Recovery completed');
   } catch (error) {
-    logger.error({ err: error }, '❌ Recovery failed');
+    logger.error({ err: error }, 'Recovery failed');
     throw error;
   }
 }
@@ -134,7 +140,7 @@ async function recoverTokenTransfers(
         await handleRateLimit(delay);
         continue;
       }
-      logger.error({ err: error, tokenMint }, '❌ Error recovering');
+      logger.error({ err: error, tokenMint }, 'Error recovering');
       hasMore = false;
     }
   }
@@ -224,7 +230,9 @@ async function fetchTransactions(
         errorData?.message ||
         error.response?.statusText;
       throw new Error(
-        `API error: ${error.response?.status} - ${errorMessage || error.response?.statusText}`
+        `API error: ${error.response?.status} - ${
+          errorMessage || error.response?.statusText
+        }`
       );
     }
     throw error;
@@ -234,7 +242,10 @@ async function fetchTransactions(
 /**
  * Get last checkpoint from database
  */
-async function getLastCheckpoint(): Promise<{ slot: number; timestamp: Date } | null> {
+async function getLastCheckpoint(): Promise<{
+  slot: number;
+  timestamp: Date;
+} | null> {
   const result = await query(
     `SELECT slot, timestamp FROM checkpoints 
      WHERE service = $1 
@@ -276,7 +287,7 @@ async function getCurrentSlot(): Promise<number> {
 
     return response.data.result;
   } catch (error) {
-    logger.error({ err: error }, '❌ Failed to get current slot');
+    logger.error({ err: error }, 'Failed to get current slot');
     throw error;
   }
 }

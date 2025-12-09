@@ -1,10 +1,3 @@
-/**
- * Message Queue Service using Redis (functional)
- *
- * Implements peek & lock pattern to prevent data loss during DB outages.
- * When DB is down, transactions are queued and can be recovered later.
- */
-
 import { getRedis } from '../redis';
 import { TokenTransfer } from '../types';
 import logger from '../logger';
