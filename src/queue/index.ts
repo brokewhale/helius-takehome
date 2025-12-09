@@ -1,7 +1,7 @@
 /**
  * Queue module
- * Re-exports queue-related classes
+ * Re-exports queue-related functions
  */
 
-export { MessageQueue } from './queue';
-export { QueueWorker } from './worker';
+export * from './queue';
+export * from './worker';

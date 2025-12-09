@@ -1,9 +1,17 @@
 /**
  * Services module
- * Re-exports all service classes for easier imports
+ * Re-exports all service functions for easier imports
  */
 
-export { TokenTransferIndexer } from './indexer';
-export { HistoricalBackfiller } from './backfiller';
-export { RecoveryService } from './recovery';
-
+export {
+  initialize as initializeIndexer,
+  startStreaming,
+  shutdown as shutdownIndexer,
+} from './indexer';
+export {
+  initialize as initializeBackfiller,
+  backfillLast30Days,
+  backfillAccount,
+  shutdown as shutdownBackfiller,
+} from './backfiller';
+export { recoverFromFailure } from './recovery';

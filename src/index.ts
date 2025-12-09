@@ -1,42 +1,15 @@
 import 'dotenv/config';
-import { TokenTransferIndexer } from './services/indexer';
-import { HistoricalBackfiller } from './services/backfiller';
-import { RecoveryService } from './services/recovery';
-import { IndexerConfig } from './types';
+import * as indexer from './services/indexer';
+import * as backfiller from './services/backfiller';
+import * as recovery from './services/recovery';
+import { config } from './config';
+import logger from './logger';
 
 /**
  * Main Application
  * Orchestrates the indexing service, backfiller, and recovery
  */
 async function main() {
-  // Configuration from environment variables
-  const heliusApiKey = process.env.HELIUS_API_KEY;
-  const dbConnectionString = process.env.DATABASE_URL;
-
-  if (!heliusApiKey) {
-    console.error('❌ HELIUS_API_KEY environment variable is required');
-    process.exit(1);
-  }
-
-  if (!dbConnectionString) {
-    console.error('❌ DATABASE_URL environment variable is required');
-    process.exit(1);
-  }
-
-  const config: IndexerConfig = {
-    heliusApiKey,
-    dbConnectionString,
-    majorTokenMints: [
-      'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
-      'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', // USDT
-      'So11111111111111111111111111111111111111112', // SOL (Wrapped)
-      // Add more major tokens as needed
-    ],
-    checkpointInterval: 100, // Save checkpoint every 100 events
-    useQueue: process.env.USE_QUEUE === 'true', // Enable queue if env var is set
-    redisUrl: process.env.REDIS_URL,
-  };
-
   // Check command line arguments
   const shouldRecover = process.argv.includes('--recover');
   const shouldBackfill = process.argv.includes('--backfill');
@@ -49,27 +22,17 @@ async function main() {
       : null;
 
   if (shouldRecover) {
-    console.log('🔄 Running recovery...');
-    const recovery = new RecoveryService(
-      config.dbConnectionString,
-      config.heliusApiKey,
-      config.majorTokenMints
-    );
+    logger.info('🔄 Running recovery...');
     await recovery.recoverFromFailure();
     return;
   }
 
   if (backfillAccount) {
-    console.log(`📥 Running account-specific backfill for: ${backfillAccount}`);
-    console.log(
-      '  💡 Will automatically try getTransactionsForAddress first, fallback to Enhanced API if needed'
+    logger.info(
+      { backfillAccount },
+      '📥 Running account-specific backfill (auto fallback between paid/free APIs)'
     );
 
-    const backfiller = new HistoricalBackfiller(
-      config.dbConnectionString,
-      config.heliusApiKey,
-      config.majorTokenMints
-    );
     await backfiller.initialize();
 
     // Get days parameter if provided
@@ -87,13 +50,8 @@ async function main() {
   }
 
   if (shouldBackfill) {
-    console.log('📥 Running backfill (mint-centric approach)...');
+    logger.info('📥 Running backfill (mint-centric approach)...');
 
-    const backfiller = new HistoricalBackfiller(
-      config.dbConnectionString,
-      config.heliusApiKey,
-      config.majorTokenMints
-    );
     await backfiller.initialize();
     await backfiller.backfillLast30Days();
     await backfiller.shutdown();
@@ -101,29 +59,27 @@ async function main() {
   }
 
   // Start real-time indexing
-  console.log('🚀 Starting token transfer indexer...');
-  const indexer = new TokenTransferIndexer(config);
+  logger.info('🚀 Starting token transfer indexer...');
 
   try {
     await indexer.initialize();
-    console.log('✅ Indexer initialized, starting stream...');
+    logger.info('✅ Indexer initialized, starting stream...');
     await indexer.startStreaming();
-    console.log('✅ Stream started successfully');
+    logger.info('✅ Stream started successfully');
   } catch (error: any) {
-    console.error('❌ Failed to start indexer:', error.message);
-    console.error('   Stack:', error.stack);
+    logger.error({ err: error }, '❌ Failed to start indexer');
     process.exit(1);
   }
 
   // Handle graceful shutdown
   process.on('SIGINT', async () => {
-    console.log('\n🛑 Received SIGINT, shutting down...');
+    logger.info('🛑 Received SIGINT, shutting down...');
     await indexer.shutdown();
     process.exit(0);
   });
 
   process.on('SIGTERM', async () => {
-    console.log('\n🛑 Received SIGTERM, shutting down...');
+    logger.info('🛑 Received SIGTERM, shutting down...');
     await indexer.shutdown();
     process.exit(0);
   });
@@ -131,6 +87,6 @@ async function main() {
 
 // Run the application
 main().catch((error) => {
-  console.error('❌ Fatal error:', error);
+  logger.error({ err: error }, '❌ Fatal error');
   process.exit(1);
 });
