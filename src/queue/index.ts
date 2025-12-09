@@ -5,4 +5,3 @@
 
 export { MessageQueue } from './queue';
 export { QueueWorker } from './worker';
-
