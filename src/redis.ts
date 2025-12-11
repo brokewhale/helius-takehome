@@ -19,15 +19,10 @@ export function getRedis(): Redis {
       },
     });
 
-    redisInstance.on('connect', () => logger.info('✅ Redis connected'));
-    redisInstance.on('ready', () => logger.info('✅ Redis ready'));
-    redisInstance.on('error', (err) =>
-      logger.error({ err }, '❌ Redis error')
-    );
-    redisInstance.on('close', () =>
-      logger.warn('⚠️  Redis connection closed')
-    );
+    redisInstance.on('connect', () => logger.info('Redis connected'));
+    redisInstance.on('ready', () => logger.info('Redis ready'));
+    redisInstance.on('error', (err) => logger.error({ err }, 'Redis error'));
+    redisInstance.on('close', () => logger.warn('Redis connection closed'));
   }
   return redisInstance;
 }
-

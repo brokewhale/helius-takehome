@@ -1,11 +1,9 @@
 /**
- * Main Token Transfer Indexer (functional)
+ * Token Transfer Indexer
  *
- * Handles:
- * 1. Real-time streaming of token transfers via polling
- * 2. Storing transfers in PostgreSQL database (via queue or direct)
- * 3. Checkpointing for failure recovery
- * 4. Error handling and retry logic
+ * Real-time streaming of token transfers via polling.
+ * Stores transfers in PostgreSQL (via queue or direct writes).
+ * Includes checkpointing for failure recovery.
  */
 
 import axios from 'axios';
@@ -24,8 +22,8 @@ import { insertTransfer, loadCheckpoint, saveCheckpoint } from '../data';
 import logger from '../logger';
 import { config } from '../config';
 
-const RPC_URL = 'https://mainnet.helius-rpc.com';
-const BASE_URL = 'https://api-mainnet.helius-rpc.com/v0';
+const RPC_URL = config.rpcUrl;
+const BASE_URL = config.apiBaseUrl;
 
 // Module-level state
 let lastProcessedSlot: number | null = null;
@@ -54,16 +52,16 @@ async function initializeQueue(): Promise<void> {
       queueAvailable = true;
       fallbackMode = false;
       redisFailureCount = 0;
-      logger.info({ queueSize: size }, '✅ Message queue enabled');
+      logger.info({ queueSize: size }, 'Message queue enabled');
 
       // Start monitoring Redis connection
       startRedisMonitoring();
     } catch (error: any) {
-      logger.error({ err: error }, '❌ Failed to connect to Redis');
+      logger.error({ err: error }, 'Failed to connect to Redis');
       handleRedisFailure();
     }
   } catch (error: any) {
-    logger.error({ err: error }, '❌ Failed to initialize queue');
+    logger.error({ err: error }, 'Failed to initialize queue');
     handleRedisFailure();
   }
 }
@@ -77,8 +75,12 @@ function handleRedisFailure(): void {
 
   if (!fallbackMode) {
     fallbackMode = true;
-    logger.warn('⚠️  Redis unavailable - switching to fallback mode (direct DB writes)');
-    logger.warn('💡 Data will be written directly to database until Redis recovers');
+    logger.warn(
+      'Redis unavailable - switching to fallback mode (direct DB writes)'
+    );
+    logger.warn(
+      'Data will be written directly to database until Redis recovers'
+    );
   }
 
   // Schedule Redis reconnection attempt (non-blocking)
@@ -106,7 +108,7 @@ function startRedisMonitoring(): void {
 
         // Redis is back!
         if (fallbackMode) {
-          logger.info('✅ Redis recovered - switching back to queue mode');
+          logger.info('Redis recovered - switching back to queue mode');
           queueAvailable = true;
           fallbackMode = false;
           redisFailureCount = 0;
@@ -114,7 +116,10 @@ function startRedisMonitoring(): void {
       } catch (error) {
         // Redis still down, stay in fallback mode
         if (redisFailureCount % 10 === 0) {
-          logger.warn({ failures: redisFailureCount }, '⚠️  Redis still unavailable');
+          logger.warn(
+            { failures: redisFailureCount },
+            'Redis still unavailable'
+          );
         }
       }
     }
@@ -142,7 +147,7 @@ function scheduleRedisReconnect(): void {
         ]);
 
         // Redis is back!
-        logger.info('✅ Redis reconnected - switching back to queue mode');
+        logger.info('Redis reconnected - switching back to queue mode');
         queueAvailable = true;
         fallbackMode = false;
         redisFailureCount = 0;
@@ -165,10 +170,13 @@ async function getInitialSlot(): Promise<number | null> {
   if (config.startMode === 'checkpoint') {
     const checkpointSlot = await loadCheckpoint('transfer_indexer');
     if (checkpointSlot) {
-      logger.info({ slot: checkpointSlot }, '📌 Found checkpoint, resuming from slot');
+      logger.info(
+        { slot: checkpointSlot },
+        'Found checkpoint, resuming from slot'
+      );
       return checkpointSlot;
     }
-    logger.info('📌 No checkpoint found');
+    logger.info('No checkpoint found');
   }
 
   // Handle different start modes
@@ -176,25 +184,27 @@ async function getInitialSlot(): Promise<number | null> {
     // For 'latest' mode, we'll determine the slot when streaming actually starts
     // (in startStreaming()) to ensure we get the most current slot
     // Return null here, and it will be set in startStreaming()
-    logger.info('📌 Latest mode: slot will be determined when streaming starts');
+    logger.info('Latest mode: slot will be determined when streaming starts');
     return null;
   }
 
   if (config.startMode === 'slot' && config.startSlot !== undefined) {
-    logger.info({ slot: config.startSlot }, '📌 Starting from configured slot');
+    logger.info({ slot: config.startSlot }, 'Starting from configured slot');
     return config.startSlot;
   }
 
   if (config.startMode === 'date' && config.startDate) {
     // For date mode, we'll filter by timestamp in the processing logic
     // Return null to indicate we should filter by date instead of slot
-    logger.info({ date: config.startDate }, '📌 Starting from configured date');
+    logger.info({ date: config.startDate }, 'Starting from configured date');
     return null;
   }
 
   // Default: if checkpoint mode but no checkpoint, determine slot when streaming starts
   if (config.startMode === 'checkpoint') {
-    logger.info('📌 No checkpoint found, will determine starting slot when streaming starts');
+    logger.info(
+      'No checkpoint found, will determine starting slot when streaming starts'
+    );
     return null;
   }
 
@@ -205,21 +215,24 @@ export async function initialize(): Promise<void> {
   try {
     if (config.useQueue && !fallbackMode) {
       await initializeQueue();
-      logger.info('✅ Using message queue - database available for fallback');
+      logger.info('Using message queue - database available for fallback');
     }
 
     // Determine initial slot based on start mode
-    logger.info({ startMode: config.startMode }, '📥 Determining starting point...');
+    logger.info(
+      { startMode: config.startMode },
+      'Determining starting point...'
+    );
     lastProcessedSlot = await getInitialSlot();
 
     if (lastProcessedSlot !== null) {
-      logger.info({ slot: lastProcessedSlot }, '📌 Starting from slot');
+      logger.info({ slot: lastProcessedSlot }, 'Starting from slot');
     } else {
-      logger.info('📌 Starting from beginning (will process all transactions)');
+      logger.info('Starting from beginning (will process all transactions)');
     }
-    logger.info('✅ Initialization complete\n');
+    logger.info('Initialization complete\n');
   } catch (error) {
-    logger.error({ err: error }, '❌ Failed to initialize');
+    logger.error({ err: error }, 'Failed to initialize');
     throw error;
   }
 }
@@ -229,20 +242,21 @@ export async function initialize(): Promise<void> {
  */
 export async function startStreaming(): Promise<void> {
   if (isStreaming) {
-    logger.warn('⚠️  Already streaming');
+    logger.warn('Already streaming');
     return;
   }
 
   isStreaming = true;
-  logger.info('🚀 Starting token transfer stream...');
-  logger.info('⚠️  Note: Using polling mode (Enhanced WebSockets may require premium plan)');
-  logger.info('💡 For real-time WebSocket streaming, check Helius Enhanced WebSockets documentation');
+  logger.info('Starting token transfer stream...');
+  logger.info(
+    'Note: Using polling mode (Enhanced WebSockets may require premium plan)'
+  );
 
   // If startMode is 'latest', determine the current slot right now (not during initialize)
   // This ensures we get the most current slot when streaming actually starts
   if (config.startMode === 'latest' && lastProcessedSlot === null) {
     try {
-      logger.info('📡 Determining latest slot for "latest" mode...');
+      logger.info('Determining latest slot for "latest" mode...');
       const currentSlotResponse = await axios.post(
         `${RPC_URL}/?api-key=${config.heliusApiKey}`,
         {
@@ -254,9 +268,15 @@ export async function startStreaming(): Promise<void> {
       );
       const currentSlot = currentSlotResponse.data.result;
       lastProcessedSlot = currentSlot;
-      logger.info({ slot: currentSlot }, '📌 Determined latest slot (only new transactions will be processed)');
+      logger.info(
+        { slot: currentSlot },
+        'Determined latest slot (only new transactions will be processed)'
+      );
     } catch (error) {
-      logger.error({ err: error }, '❌ Failed to get current slot for latest mode');
+      logger.error(
+        { err: error },
+        'Failed to get current slot for latest mode'
+      );
       throw error;
     }
   }
@@ -264,7 +284,7 @@ export async function startStreaming(): Promise<void> {
   try {
     await startPolling();
   } catch (error: any) {
-    logger.error({ err: error }, '❌ Failed to start polling');
+    logger.error({ err: error }, 'Failed to start polling');
     isStreaming = false;
     throw error;
   }
@@ -278,7 +298,7 @@ async function startPolling(): Promise<void> {
   // determine it now right before polling starts
   if (lastProcessedSlot === null) {
     try {
-      logger.info('📡 Determining current slot before starting to poll...');
+      logger.info('Determining current slot before starting to poll...');
       const currentSlotResponse = await axios.post(
         `${RPC_URL}/?api-key=${config.heliusApiKey}`,
         {
@@ -290,17 +310,22 @@ async function startPolling(): Promise<void> {
       );
       const currentSlot = currentSlotResponse.data.result;
       lastProcessedSlot = currentSlot;
-      logger.info({ slot: currentSlot }, '📌 Starting from current slot (only new transactions)');
+      logger.info(
+        { slot: currentSlot },
+        'Starting from current slot (only new transactions)'
+      );
     } catch (error) {
-      logger.error({ err: error }, '❌ Failed to get current slot');
+      logger.error({ err: error }, 'Failed to get current slot');
       throw error;
     }
   }
 
-  logger.info({ 
-    slot: lastProcessedSlot 
-  }, '🔄 Starting polling mode');
-  logger.info('📌 Starting from slot');
+  logger.info(
+    {
+      slot: lastProcessedSlot,
+    },
+    'Starting polling mode'
+  );
 
   const pollInterval = config.pollingIntervalMs;
   let lastCheckedSlot = lastProcessedSlot || 0;
@@ -312,15 +337,16 @@ async function startPolling(): Promise<void> {
 
     pollCount++;
     const pollStartTime = Date.now();
-    const timeSinceLastPoll = Math.round(
-      (pollStartTime - lastPollTime) / 1000
-    );
+    const timeSinceLastPoll = Math.round((pollStartTime - lastPollTime) / 1000);
     lastPollTime = pollStartTime;
 
-    logger.info({ 
-      poll: pollCount, 
-      timeSinceLastPoll 
-    }, '🔄 Poll');
+    logger.info(
+      {
+        poll: pollCount,
+        timeSinceLastPoll,
+      },
+      'Poll'
+    );
 
     try {
       // Get current slot
@@ -335,10 +361,13 @@ async function startPolling(): Promise<void> {
       );
 
       const currentSlot = currentSlotResponse.data.result;
-      logger.info({ 
-        currentSlot, 
-        lastProcessed: lastCheckedSlot || 'none' 
-      }, '📊 Current slot');
+      logger.debug(
+        {
+          currentSlot,
+          lastProcessed: lastCheckedSlot || 'none',
+        },
+        'Current slot'
+      );
 
       let totalTransactionsFound = 0;
       let totalTransfersStored = 0;
@@ -346,9 +375,13 @@ async function startPolling(): Promise<void> {
       // For each token, check for new transactions
       for (const tokenMint of config.majorTokenMints) {
         try {
-          logger.debug({ tokenMint: tokenMint.substring(0, 8) }, '🔍 Checking token');
+          logger.debug(
+            { tokenMint: tokenMint.substring(0, 8) },
+            'Checking token'
+          );
 
           // Use Helius RPC endpoint with Enhanced Transactions API
+          // Increased timeout for devnet (30 seconds)
           const response = await axios.get(
             `${BASE_URL}/addresses/${tokenMint}/transactions`,
             {
@@ -357,26 +390,30 @@ async function startPolling(): Promise<void> {
                 type: 'TRANSFER',
                 limit: 100,
               },
-              timeout: 10000,
+              timeout: 30000, // 30 seconds for devnet
             }
           );
 
           // Handle different response formats
           let transactions = response.data || [];
           if (transactions && !Array.isArray(transactions)) {
-            transactions = transactions.transactions || transactions.items || [];
+            transactions =
+              transactions.transactions || transactions.items || [];
           }
 
           totalTransactionsFound += transactions.length;
-          logger.debug({ count: transactions.length }, '📄 Found transactions');
+          logger.debug({ count: transactions.length }, 'Found transactions');
 
           // Log API response structure on first run
           if (eventCount === 0 && !hasLoggedDebug && transactions.length > 0) {
             const sampleTx = transactions[0];
-            logger.info({ 
-              slot: sampleTx.slot, 
-              transfers: sampleTx.tokenTransfers?.length || 0 
-            }, '✅ API Response format confirmed');
+            logger.info(
+              {
+                slot: sampleTx.slot,
+                transfers: sampleTx.tokenTransfers?.length || 0,
+              },
+              'API Response format confirmed'
+            );
             hasLoggedDebug = true;
           }
 
@@ -388,7 +425,11 @@ async function startPolling(): Promise<void> {
             let shouldProcess = false;
 
             // If startMode is 'date', filter by timestamp
-            if (config.startMode === 'date' && config.startDate && !lastCheckedSlot) {
+            if (
+              config.startMode === 'date' &&
+              config.startDate &&
+              !lastCheckedSlot
+            ) {
               const startDate = new Date(config.startDate);
               const txTimestamp = parseTimestamp(tx);
               if (txTimestamp) {
@@ -417,9 +458,10 @@ async function startPolling(): Promise<void> {
               totalTransfersStored += transfersInTx;
               processedCount++;
               if (tx.slot) {
-                lastCheckedSlot = lastCheckedSlot === null 
-                  ? tx.slot 
-                  : Math.max(lastCheckedSlot, tx.slot);
+                lastCheckedSlot =
+                  lastCheckedSlot === null
+                    ? tx.slot
+                    : Math.max(lastCheckedSlot, tx.slot);
               }
             } else {
               skippedCount++;
@@ -427,44 +469,50 @@ async function startPolling(): Promise<void> {
           }
 
           if (processedCount > 0) {
-            logger.info({ 
-              processed: processedCount, 
-              transfers: totalTransfersStored,
-              fallbackMode: fallbackMode || !queueAvailable 
-            }, '✅ Processed transactions');
+            logger.info(
+              {
+                processed: processedCount,
+                transfers: totalTransfersStored,
+                fallbackMode: fallbackMode || !queueAvailable,
+              },
+              'Processed transactions'
+            );
           } else if (skippedCount > 0) {
-            logger.debug({ skipped: skippedCount }, '⏭️  Skipped transactions');
+            logger.debug({ skipped: skippedCount }, 'Skipped transactions');
           }
         } catch (error: any) {
           if (isRateLimit(error)) {
-            logger.debug('⏳ Rate limited, waiting...');
+            logger.debug('Rate limited, waiting...');
             await handleRateLimit(delay);
           } else {
-            logger.error({ err: error }, '❌ Error');
+            logger.error({ err: error }, 'Error');
           }
         }
       }
 
       // Show summary
       const queueSize = config.useQueue ? await queue.getQueueSize() : 0;
-      logger.info({ 
-        poll: pollCount,
-        currentSlot,
-        lastProcessedSlot: lastCheckedSlot,
-        transactionsFound: totalTransactionsFound,
-        transfersStored: totalTransfersStored,
-        fallbackMode: fallbackMode || !queueAvailable,
-        queueSize 
-      }, '📊 Poll Summary');
+      logger.info(
+        {
+          poll: pollCount,
+          currentSlot,
+          lastProcessedSlot: lastCheckedSlot,
+          transactionsFound: totalTransactionsFound,
+          transfersStored: totalTransfersStored,
+          fallbackMode: fallbackMode || !queueAvailable,
+          queueSize,
+        },
+        'Poll Summary'
+      );
 
       // Save checkpoint after each poll (using actual last processed slot, not current slot)
       // Only save if we've actually processed something and have a valid slot
       if (lastCheckedSlot !== null && lastCheckedSlot > 0) {
         await saveCheckpoint('transfer_indexer', lastCheckedSlot);
-        logger.debug({ slot: lastCheckedSlot }, '💾 Checkpoint saved after poll');
+        logger.debug({ slot: lastCheckedSlot }, 'Checkpoint saved after poll');
       }
     } catch (error: any) {
-      logger.error({ err: error }, '❌ Polling error');
+      logger.error({ err: error }, 'Polling error');
     }
 
     // Schedule next poll
@@ -474,7 +522,7 @@ async function startPolling(): Promise<void> {
   };
 
   // Start polling immediately
-  logger.info('⏳ Starting first poll in 2 seconds...\n');
+  logger.info('Starting first poll in 2 seconds...\n');
   setTimeout(poll, 2000);
 }
 
@@ -484,13 +532,19 @@ async function startPolling(): Promise<void> {
 async function processTransactionFromAPI(transaction: any): Promise<number> {
   let transferCount = 0;
   try {
-    if (!transaction.tokenTransfers || transaction.tokenTransfers.length === 0) {
+    if (
+      !transaction.tokenTransfers ||
+      transaction.tokenTransfers.length === 0
+    ) {
       return 0;
     }
 
     const timestamp = parseTimestamp(transaction);
     if (!timestamp) {
-      logger.warn({ signature: transaction.signature }, '⚠️  Skipping transaction: missing timestamp');
+      logger.warn(
+        { signature: transaction.signature },
+        'Skipping transaction: missing timestamp'
+      );
       return 0;
     }
 
@@ -520,14 +574,17 @@ async function processTransactionFromAPI(transaction: any): Promise<number> {
       // Save checkpoint periodically (in addition to after each poll)
       if (eventCount % config.checkpointInterval === 0) {
         await saveCheckpoint('transfer_indexer', transferData.slot);
-        logger.info({ 
-          slot: transferData.slot, 
-          events: eventCount 
-        }, '💾 Checkpoint saved (periodic)');
+        logger.debug(
+          {
+            slot: transferData.slot,
+            events: eventCount,
+          },
+          'Checkpoint saved (periodic)'
+        );
       }
     }
   } catch (error) {
-    logger.error({ err: error }, '❌ Error processing transaction');
+    logger.error({ err: error }, 'Error processing transaction');
   }
   return transferCount;
 }
@@ -562,7 +619,7 @@ async function storeTransfer(transfer: TokenTransfer): Promise<void> {
   } catch (error: any) {
     logger.error(
       { err: error, signature: transfer.signature },
-      '❌ Failed to store transfer (both queue and DB failed)'
+      'Failed to store transfer (both queue and DB failed)'
     );
   }
 }
@@ -571,12 +628,12 @@ async function storeTransfer(transfer: TokenTransfer): Promise<void> {
  * Graceful shutdown
  */
 export async function shutdown(): Promise<void> {
-  logger.info('🛑 Shutting down indexer...');
+  logger.info('Shutting down indexer...');
   isStreaming = false;
 
   if (redisReconnectInterval) {
     clearInterval(redisReconnectInterval);
   }
 
-  logger.info('✅ Shutdown complete');
+  logger.info('Shutdown complete');
 }

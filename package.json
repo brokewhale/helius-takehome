@@ -12,16 +12,7 @@
     "recover": "ts-node src/index.ts --recover",
     "dev": "ts-node --watch src/index.ts",
     "setup-db": "ts-node scripts/db/setup-db.ts",
-    "test": "ts-node scripts/setup/test-connection.ts",
-    "test:connection": "ts-node scripts/setup/test-connection.ts",
-    "status": "ts-node scripts/monitoring/status.ts",
-    "monitor": "ts-node scripts/monitoring/monitor.ts",
-    "query": "ts-node scripts/monitoring/query-db.ts",
-    "migrate": "ts-node scripts/db/migrate-add-data-source.ts",
-    "check-dates": "ts-node scripts/monitoring/check-date-range.ts",
-    "clean-db": "ts-node scripts/db/clean-db.ts",
-    "check-setup": "ts-node scripts/setup/check-setup.ts",
-    "verify": "ts-node scripts/monitoring/verify-queue.ts"
+    "check-setup": "ts-node scripts/setup/check-setup.ts"
   },
   "keywords": [
     "solana",

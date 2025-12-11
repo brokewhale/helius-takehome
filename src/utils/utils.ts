@@ -2,7 +2,7 @@
  * Shared utility functions
  */
 
-import axios, { AxiosError } from 'axios';
+import axios from 'axios';
 
 /**
  * Parse timestamp from transaction (handles multiple formats)
@@ -13,6 +13,13 @@ export function parseTimestamp(tx: any): number | null {
 
   const num = typeof timestamp === 'number' ? timestamp : parseInt(timestamp);
   return isNaN(num) || num <= 0 ? null : num;
+}
+
+/**
+ * Convert Date to Unix timestamp (seconds)
+ */
+export function dateToUnixTimestamp(date: Date): number {
+  return Math.floor(date.getTime() / 1000);
 }
 
 /**
@@ -69,7 +76,6 @@ export function isRateLimit(error: any): boolean {
 export async function handleRateLimit(
   delay: (ms: number) => Promise<void>
 ): Promise<void> {
-  console.log('  ⏳ Rate limited, waiting 5 seconds...');
   await delay(5000);
 }
 
@@ -77,11 +83,7 @@ export async function handleRateLimit(
  * Extract transfer amount from transfer object
  */
 export function extractAmount(transfer: any): string {
-  return (
-    transfer.tokenAmount?.toString() ||
-    transfer.amount?.toString() ||
-    '0'
-  );
+  return transfer.tokenAmount?.toString() || transfer.amount?.toString() || '0';
 }
 
 /**
@@ -139,22 +141,9 @@ export function updatePagination(
 /**
  * Calculate exponential backoff delay
  */
-export function getBackoffDelay(retryCount: number, maxMs: number = 5000): number {
+export function getBackoffDelay(
+  retryCount: number,
+  maxMs: number = 5000
+): number {
   return Math.min(1000 * Math.pow(2, retryCount - 1), maxMs);
 }
-
-/**
- * Handle API errors consistently
- */
-export function handleApiError(error: any, context: string): void {
-  if (isRateLimit(error)) {
-    console.log(`  ⏳ Rate limited in ${context}, waiting...`);
-    return;
-  }
-  if (isPermanentError(error)) {
-    console.error(`  ❌ Permanent error in ${context}:`, error.message);
-    return;
-  }
-  console.error(`  ❌ Error in ${context}:`, error.message);
-}
-

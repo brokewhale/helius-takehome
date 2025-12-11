@@ -1,8 +1,3 @@
-/**
- * Services module
- * Re-exports all service functions for easier imports
- */
-
 export {
   initialize as initializeIndexer,
   startStreaming,

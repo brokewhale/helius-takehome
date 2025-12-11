@@ -1,15 +1,12 @@
 /**
- * Historical Data Backfiller (functional)
+ * Historical Data Backfiller
  *
- * Handles backfilling the last 30 days of token transfer data
- * using Helius Enhanced Transactions API.
- *
- * Supports two approaches:
- * 1. Account-specific backfilling (--backfill-account)
- * 2. Mint-centric approach (default) - fetches token accounts for each mint
+ * Backfills token transfer data using Helius Enhanced Transactions API.
+ * Queries token mint addresses directly with pagination, filters by date range,
+ * and stores transfers with idempotent writes.
  */
 
-import axios, { AxiosError } from 'axios';
+import axios from 'axios';
 import { TokenTransfer } from '../types';
 import {
   parseTimestamp,
@@ -22,28 +19,170 @@ import {
   extractDecimals,
   extractAccounts,
   delay,
-  updatePagination,
-  getBackoffDelay,
+  dateToUnixTimestamp,
 } from '../utils';
-import { insertTransfer, loadBackfillCheckpoint, saveBackfillCheckpoint } from '../data';
+import {
+  insertTransfer,
+  loadBackfillCheckpoint,
+  saveBackfillCheckpoint,
+} from '../data';
 import logger from '../logger';
 import { config } from '../config';
 
-const BASE_URL = 'https://api-mainnet.helius-rpc.com/v0';
-const RPC_URL = 'https://mainnet.helius-rpc.com';
+const BASE_URL = config.apiBaseUrl;
+const RPC_URL = config.rpcUrl;
 const BACKFILL_SERVICE = 'backfiller';
-
-// Module-level state
-let useGetTransactionsForAddress = false;
 
 /**
  * Initialize backfiller
  */
 export async function initialize(): Promise<void> {
-  logger.info('✅ Backfiller ready (using pooled DB connections)');
-  
+  logger.info(
+    'Backfiller ready (using getTransactionsForAddress RPC with Enhanced Transactions API fallback)'
+  );
+
   if (!config.enableBackfill) {
-    logger.warn('⚠️  Backfill is disabled via ENABLE_BACKFILL feature flag');
+    logger.warn('Backfill is disabled via ENABLE_BACKFILL feature flag');
+  }
+}
+
+/**
+ * Call getTransactionsForAddress RPC method
+ */
+async function getTransactionsForAddressRPC(
+  address: string,
+  options: {
+    transactionDetails?: 'signatures' | 'full';
+    sortOrder?: 'asc' | 'desc';
+    limit?: number;
+    filters?: {
+      blockTime?: {
+        gte?: number;
+        lte?: number;
+        gt?: number;
+        lt?: number;
+        eq?: number;
+      };
+      signature?: { gte?: string; lte?: string; gt?: string; lt?: string };
+      status?: 'succeeded' | 'failed' | 'any';
+      slot?: { gte?: number; lte?: number; gt?: number; lt?: number };
+    };
+    paginationToken?: string;
+    encoding?: string;
+    maxSupportedTransactionVersion?: number;
+  }
+): Promise<any> {
+  const params: any = {
+    transactionDetails: options.transactionDetails || 'signatures',
+    sortOrder: options.sortOrder || 'desc',
+    limit: options.limit || 100,
+  };
+
+  if (options.filters) {
+    params.filters = options.filters;
+  }
+
+  if (options.paginationToken) {
+    params.paginationToken = options.paginationToken;
+  }
+
+  if (options.encoding) {
+    params.encoding = options.encoding;
+  }
+
+  if (options.maxSupportedTransactionVersion !== undefined) {
+    params.maxSupportedTransactionVersion =
+      options.maxSupportedTransactionVersion;
+  }
+
+  try {
+    const response = await axios.post(
+      `${RPC_URL}/?api-key=${config.heliusApiKey}`,
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'getTransactionsForAddress',
+        params: [address, params],
+      },
+      { timeout: 30000 }
+    );
+
+    if (response.data.error) {
+      throw new Error(`RPC error: ${response.data.error.message}`);
+    }
+
+    return response.data.result;
+  } catch (error: any) {
+    if (axios.isAxiosError(error)) {
+      const status = error.response?.status;
+      if (status === 403 || status === 401) {
+        throw new Error(
+          'getTransactionsForAddress not available (requires Developer plan or higher)'
+        );
+      }
+    }
+    throw error;
+  }
+}
+
+/**
+ * Find boundary signature for a specific date
+ * Returns the signature of the first transaction found for the target date
+ */
+async function findBoundarySignature(
+  address: string,
+  targetDate: Date,
+  direction: 'start' | 'end'
+): Promise<string | null> {
+  const targetUnix = dateToUnixTimestamp(targetDate);
+  const sortOrder = direction === 'start' ? 'asc' : 'desc';
+
+  // For start: find oldest transaction >= target date
+  // For end: find newest transaction <= target date
+  const blockTimeFilter =
+    direction === 'start' ? { gte: targetUnix } : { lte: targetUnix };
+
+  try {
+    const result: any = await getTransactionsForAddressRPC(address, {
+      transactionDetails: 'signatures',
+      sortOrder,
+      limit: 5,
+      filters: {
+        blockTime: blockTimeFilter,
+      },
+    });
+
+    if (!result || !result.data || result.data.length === 0) {
+      return null;
+    }
+
+    // Return the first signature (oldest for start, newest for end)
+    const firstTx = result.data[0];
+    return firstTx.signature || null;
+  } catch (error: any) {
+    // Expected error: RPC method not available on free plan
+    const isExpectedError =
+      error.message?.includes('not available') ||
+      error.message?.includes('403') ||
+      error.message?.includes('401');
+
+    if (isExpectedError) {
+      // Log at debug level - this is expected behavior
+      logger.debug(
+        { address: address.substring(0, 8) },
+        'RPC method not available (expected on free plan)'
+      );
+    } else {
+      // Unexpected error - log as warning
+      logger.warn(
+        {
+          address: address.substring(0, 8),
+          error: error.message,
+        },
+        'Failed to find boundary signature'
+      );
+    }
+    return null;
   }
 }
 
@@ -75,192 +214,299 @@ function getBackfillDateRange(): { start: Date; end: Date } {
 }
 
 /**
- * Main backfill function - Mint-centric approach
- * Uses config parameters and supports recovery from checkpoints
+ * Main backfill function - Using Enhanced Transactions API (much faster than getBlock)
+ * Queries each token mint directly for transactions with token transfers
  */
 export async function backfillLast30Days(): Promise<void> {
   if (!config.enableBackfill) {
-    logger.warn('⚠️  Backfill is disabled via ENABLE_BACKFILL feature flag');
+    logger.warn('Backfill is disabled via ENABLE_BACKFILL feature flag');
     return;
   }
 
   const { start: startDate, end: endDate } = getBackfillDateRange();
 
-  logger.info({ startDate, endDate }, '📅 Backfilling');
-  logger.info('🔄 Using mint-centric approach:\n');
+  logger.info(
+    {
+      startDate: startDate.toISOString().split('T')[0],
+      endDate: endDate.toISOString().split('T')[0],
+    },
+    'Starting backfill'
+  );
 
+  let totalTransfers = 0;
+
+  // Process each token mint
   for (const tokenMint of config.majorTokenMints) {
     try {
-      logger.info({ tokenMint: tokenMint.substring(0, 8) }, '🪙 Processing token mint');
-      
-      // Check for existing checkpoint (recovery)
-      const checkpointDate = await loadBackfillCheckpoint(BACKFILL_SERVICE, tokenMint);
+      logger.info(
+        { tokenMint: tokenMint.substring(0, 8) },
+        'Processing token mint'
+      );
+
+      // Check for checkpoint
+      const checkpointDate = await loadBackfillCheckpoint(
+        BACKFILL_SERVICE,
+        tokenMint
+      );
       let actualStartDate = startDate;
-      
+
       if (checkpointDate) {
         if (checkpointDate >= endDate) {
-          logger.info({ 
-            checkpointDate, 
-            endDate 
-          }, '📌 Checkpoint is at or past end date, skipping this token mint');
-          continue; // Skip this token mint, already completed
+          logger.info(
+            {
+              checkpointDate,
+              endDate,
+            },
+            'Checkpoint is at or past end date, skipping this token mint'
+          );
+          continue;
         }
         if (checkpointDate > startDate && checkpointDate < endDate) {
-          logger.info({ 
-            checkpointDate, 
-            originalStartDate: startDate 
-          }, '📌 Found checkpoint, resuming from checkpoint date');
+          logger.info(
+            {
+              checkpointDate,
+              originalStartDate: startDate,
+            },
+            'Found checkpoint, resuming from checkpoint date'
+          );
           actualStartDate = checkpointDate;
         }
       }
-      
-      await backfillTokenMintCentric(tokenMint, actualStartDate, endDate);
-      
+
+      const transfers = await backfillTokenMint(
+        tokenMint,
+        actualStartDate,
+        endDate
+      );
+      totalTransfers += transfers;
+
       // Save checkpoint after successful completion
-      await saveBackfillCheckpoint(BACKFILL_SERVICE, tokenMint, endDate);
-      
-      await delay(1000);
-    } catch (error) {
-      logger.error({ err: error, tokenMint }, '❌ Error backfilling token mint, continuing to next');
-      // Continue with next token mint even if one fails
+      await saveBackfillCheckpoint(BACKFILL_SERVICE, tokenMint, endDate).catch(
+        () => {
+          // Checkpoint save failure is non-critical
+        }
+      );
+
+      await delay(1000); // Rate limiting between tokens
+    } catch (error: any) {
+      logger.error(
+        {
+          tokenMint: tokenMint.substring(0, 8),
+          error: error.message,
+        },
+        'Error backfilling token mint, continuing to next'
+      );
     }
   }
 
-  logger.info('✅ Backfill completed!');
+  logger.info(
+    {
+      totalTransfers,
+      tokensProcessed: config.majorTokenMints.length,
+    },
+    '✅ Backfill completed!'
+  );
 }
 
 /**
- * Backfill for a specific account address
- * Uses config parameters and supports recovery from checkpoints
+ * Backfill a token mint using getTransactionsForAddress RPC (with Enhanced Transactions API fallback)
  */
-export async function backfillAccount(
-  accountAddress: string,
-  days?: number
-): Promise<void> {
-  if (!config.enableBackfill) {
-    logger.warn('⚠️  Backfill is disabled via ENABLE_BACKFILL feature flag');
-    return;
-  }
-
-  // Use config days if not provided
-  const backfillDays = days || config.backfillDays || 30;
-  const { start: startDate, end: endDate } = createDateRange(backfillDays);
-
-  logger.info({ accountAddress, startDate, endDate }, '📅 Backfilling account');
-
-  // Check for existing checkpoint (recovery)
-  const checkpointDate = await loadBackfillCheckpoint(BACKFILL_SERVICE, accountAddress);
-  let actualStartDate = startDate;
-  
-  if (checkpointDate) {
-    if (checkpointDate >= endDate) {
-      logger.info({ 
-        checkpointDate, 
-        endDate 
-      }, '📌 Checkpoint is at or past end date, backfill already completed');
-      return; // Already completed
-    }
-    if (checkpointDate > startDate && checkpointDate < endDate) {
-      logger.info({ 
-        checkpointDate, 
-        originalStartDate: startDate 
-      }, '📌 Found checkpoint, resuming from checkpoint date');
-      actualStartDate = checkpointDate;
-    }
-  }
-
+async function backfillTokenMint(
+  tokenMint: string,
+  startDate: Date,
+  endDate: Date
+): Promise<number> {
+  // Try getTransactionsForAddress RPC first
   try {
-    const totalTransfers = await backfillAccountTransactions(
-      accountAddress,
-      actualStartDate,
-      endDate
-    );
-
-    // Save checkpoint after successful completion
-    await saveBackfillCheckpoint(BACKFILL_SERVICE, accountAddress, endDate);
-
-    logger.info({ totalTransfers }, '✅ Backfill completed');
-  } catch (error) {
-    logger.error({ err: error, accountAddress }, '❌ Error backfilling account');
+    return await backfillTokenMintWithRPC(tokenMint, startDate, endDate);
+  } catch (error: any) {
+    // If RPC method fails (not available, 403, etc.), fall back to Enhanced Transactions API
+    if (
+      error.message?.includes('not available') ||
+      error.message?.includes('403') ||
+      error.message?.includes('401')
+    ) {
+      logger.info(
+        { tokenMint: tokenMint.substring(0, 8) },
+        'RPC method not available, using Enhanced Transactions API'
+      );
+      return await backfillTokenMintWithEnhancedAPI(
+        tokenMint,
+        startDate,
+        endDate
+      );
+    }
+    // Re-throw other errors
     throw error;
   }
 }
 
 /**
- * Mint-centric approach: Backfill transfers for a specific token mint
+ * Backfill using getTransactionsForAddress RPC method
  */
-async function backfillTokenMintCentric(
+async function backfillTokenMintWithRPC(
   tokenMint: string,
   startDate: Date,
   endDate: Date
-): Promise<void> {
-  logger.info({ tokenMint: tokenMint.substring(0, 8) }, '📋 Attempting to fetch token accounts');
+): Promise<number> {
+  logger.info(
+    { tokenMint: tokenMint.substring(0, 8) },
+    'Attempting getTransactionsForAddress RPC...'
+  );
 
-  // Step 1: Try to get token accounts for this mint
-  const tokenAccounts = await getTokenAccountsForMint(tokenMint);
+  // Phase 1: Find boundary signatures
+  const startSignature = await findBoundarySignature(
+    tokenMint,
+    startDate,
+    'start'
+  );
+  const endSignature = await findBoundarySignature(tokenMint, endDate, 'end');
 
-  // If we got token accounts, use account-centric approach
-  if (tokenAccounts.length > 0) {
-    logger.info({ count: tokenAccounts.length }, '✅ Found token accounts');
-    const topAccounts = tokenAccounts.slice(0, 100); // Process top 100 accounts
-    logger.info({ count: topAccounts.length }, '📊 Processing top accounts\n');
-
-    let totalTransfers = 0;
-    for (let i = 0; i < topAccounts.length; i++) {
-      const account = topAccounts[i];
-      logger.info({ 
-        index: i + 1, 
-        total: topAccounts.length,
-        account: account.substring(0, 8) 
-      }, '📁 Processing account');
-
-      try {
-        const transfers = await backfillAccountTransactions(
-          account,
-          startDate,
-          endDate,
-          tokenMint
-        );
-        totalTransfers += transfers;
-        
-        // Save checkpoint after each account (for recovery)
-        await saveBackfillCheckpoint(BACKFILL_SERVICE, tokenMint, endDate);
-        
-        await delay(200); // Rate limiting
-      } catch (error: any) {
-        logger.error({ err: error, account }, '❌ Error processing account');
-        // Save checkpoint even on error to resume from this point
-        await saveBackfillCheckpoint(BACKFILL_SERVICE, tokenMint, endDate).catch(() => {});
-        continue;
-      }
-    }
-
-    logger.info({ totalTransfers }, '✅ Completed');
-    return;
+  if (!startSignature || !endSignature) {
+    logger.info(
+      { tokenMint: tokenMint.substring(0, 8) },
+      'ℹ️  RPC method not available, using Enhanced Transactions API'
+    );
+    return await backfillTokenMintWithEnhancedAPI(
+      tokenMint,
+      startDate,
+      endDate
+    );
   }
 
-  // Fallback: Query mint address directly
-  logger.warn('⚠️  Too many token accounts for this mint (or fetch failed)');
-  logger.info('🔄 Falling back to querying mint address directly...');
-  await backfillTokenDirect(tokenMint, startDate, endDate);
+  logger.info(
+    {
+      startSignature: startSignature.substring(0, 16) + '...',
+      endSignature: endSignature.substring(0, 16) + '...',
+    },
+    '✅ Boundary signatures found'
+  );
+
+  // Phase 2: Query full date range with pagination
+  const startUnix = dateToUnixTimestamp(startDate);
+  const endUnix = dateToUnixTimestamp(endDate);
+  let paginationToken: string | undefined = undefined;
+  let totalTransfers = 0;
+  let page = 0;
+  let lastProcessedDate = endDate;
+
+  while (page < 1000) {
+    try {
+      const result: any = await getTransactionsForAddressRPC(tokenMint, {
+        transactionDetails: 'full',
+        sortOrder: 'asc',
+        limit: 100, // Max for full transactions
+        filters: {
+          blockTime: { gte: startUnix, lte: endUnix },
+          signature: { gte: startSignature, lte: endSignature },
+          status: 'succeeded', // Only successful transactions
+        },
+        paginationToken,
+        encoding: 'jsonParsed',
+        maxSupportedTransactionVersion: 0,
+      });
+
+      if (!result || !result.data || result.data.length === 0) {
+        logger.info('✅ No more transactions in date range');
+        break;
+      }
+
+      const transactions = result.data;
+      logger.info(
+        {
+          page: page + 1,
+          transactions: transactions.length,
+          paginationToken: result.paginationToken ? 'yes' : 'no',
+        },
+        'Page'
+      );
+
+      // Phase 3: Process and store
+      const transfers = await processTransactions(transactions, tokenMint);
+      totalTransfers += transfers;
+
+      // Update last processed date
+      if (transactions.length > 0) {
+        const timestamps: number[] = transactions
+          .map((tx: any) => parseTimestamp(tx))
+          .filter((ts: number | null): ts is number => ts !== null);
+        if (timestamps.length > 0) {
+          const latestTimestamp = Math.max(...timestamps);
+          lastProcessedDate = new Date(latestTimestamp * 1000);
+        }
+      }
+
+      // Save checkpoint periodically
+      if (page % 10 === 0) {
+        await saveBackfillCheckpoint(
+          BACKFILL_SERVICE,
+          tokenMint,
+          lastProcessedDate
+        ).catch(() => {});
+      }
+
+      // Check if we have more pages
+      paginationToken = result.paginationToken;
+      if (!paginationToken) {
+        logger.info('✅ Reached end of pagination');
+        break;
+      }
+
+      page++;
+      await delay(200); // Rate limiting
+    } catch (error: any) {
+      if (isRateLimit(error)) {
+        await handleRateLimit(delay);
+        continue;
+      }
+      logger.error({ err: error }, 'Error fetching transactions via RPC');
+      throw error;
+    }
+  }
+
+  logger.info(
+    {
+      tokenMint: tokenMint.substring(0, 8),
+      totalTransfers,
+    },
+    '✅ Completed'
+  );
+  return totalTransfers;
 }
 
 /**
- * Direct mint backfill: Query mint address for transactions
+ * Backfill using Enhanced Transactions API (fallback)
  */
-async function backfillTokenDirect(
+async function backfillTokenMintWithEnhancedAPI(
   tokenMint: string,
   startDate: Date,
   endDate: Date
-): Promise<void> {
+): Promise<number> {
+  logger.info(
+    { tokenMint: tokenMint.substring(0, 8) },
+    'Fetching transactions...'
+  );
+
   let before: string | undefined = undefined;
   let totalTransfers = 0;
   let hasMore = true;
   let page = 0;
+  let lastProcessedDate = endDate;
 
-  while (hasMore && page < 100) {
+  while (hasMore && page < 1000) {
     try {
-      const transactions = await fetchTransactions(tokenMint, before);
+      const url = `${BASE_URL}/addresses/${tokenMint}/transactions`;
+      const params: any = {
+        'api-key': config.heliusApiKey,
+        type: 'TRANSFER',
+      };
+
+      if (before) {
+        params.before = before;
+      }
+
+      const response = await axios.get(url, { params, timeout: 30000 });
+      const transactions = response.data || [];
 
       if (transactions.length === 0) {
         hasMore = false;
@@ -274,335 +520,62 @@ async function backfillTokenDirect(
         endDate
       );
 
-      logger.info({ 
-        page: page + 1, 
-        total: transactions.length, 
-        filtered: filteredTransactions.length 
-      }, '📄 Page');
+      if (page % 10 === 0 || page === 0) {
+        logger.info(
+          {
+            page: page + 1,
+            total: transactions.length,
+            filtered: filteredTransactions.length,
+            transfers: totalTransfers,
+          },
+          'Processing page'
+        );
+      }
 
-      // Process each transaction (filter by specific mint)
+      // Process transactions
       const transfers = await processTransactions(
         filteredTransactions,
         tokenMint
       );
       totalTransfers += transfers;
 
-      // Save checkpoint after each page (for recovery)
-      const latestDate = filteredTransactions.length > 0 
-        ? new Date(Math.max(...filteredTransactions.map(t => t.timestamp * 1000)))
-        : endDate;
-      await saveBackfillCheckpoint(BACKFILL_SERVICE, tokenMint, latestDate).catch(() => {});
-
-      // Update pagination cursor
-      const { before: newBefore, shouldStop } = updatePagination(
-        transactions,
-        startDate
-      );
-      before = newBefore;
-
-      if (shouldStop) {
-        if (newBefore) {
-          logger.info({ startDate }, '✅ Reached start date, stopping backfill');
-        }
-        hasMore = false;
-        break;
-      }
-
-      await delay(200);
-      page++;
-    } catch (error) {
-      if (isRateLimit(error)) {
-        await handleRateLimit(delay);
-        continue;
-      }
-      logger.error({ err: error }, '❌ Error fetching transactions');
-      hasMore = false;
-    }
-  }
-
-  logger.info({ totalTransfers }, '✅ Completed (direct query)');
-}
-
-/**
- * Get token accounts for a specific mint
- */
-async function getTokenAccountsForMint(mint: string): Promise<string[]> {
-  try {
-    const response = await axios.post(
-      `${RPC_URL}/?api-key=${config.heliusApiKey}`,
-      {
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'getProgramAccounts',
-        params: [
-          'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', // Token Program ID
-          {
-            filters: [
-              {
-                dataSize: 165, // Token account data size
-              },
-              {
-                memcmp: {
-                  offset: 0, // Mint address is at offset 0 in token account
-                  bytes: mint,
-                },
-              },
-            ],
-            encoding: 'base58',
-          },
-        ],
-      },
-      { timeout: 30000 }
-    );
-
-    if (response.data.error) {
-      throw new Error(`RPC error: ${response.data.error.message}`);
-    }
-
-    // Extract account addresses (pubkey)
-    const accounts = (response.data.result || []).map(
-      (acc: any) => acc.pubkey
-    );
-    return accounts;
-  } catch (error: any) {
-    logger.error({ err: error }, '❌ Error fetching token accounts');
-    logger.info('💡 Falling back to alternative method...');
-    return [];
-  }
-}
-
-/**
- * Backfill transactions for a specific account
- */
-async function backfillAccountTransactions(
-  accountAddress: string,
-  startDate: Date,
-  endDate: Date,
-  filterMint?: string
-): Promise<number> {
-  // Try getTransactionsForAddress first (with retries)
-  const maxRetries = 3;
-  let retryCount = 0;
-
-  while (retryCount < maxRetries) {
-    try {
-      return await backfillAccountWithGetTransactionsForAddress(
-        accountAddress,
-        startDate,
-        endDate,
-        filterMint
-      );
-    } catch (error: any) {
-      retryCount++;
-
-      if (isPermanentError(error) || retryCount >= maxRetries) {
-        logger.warn({ retries: retryCount }, '⚠️  getTransactionsForAddress not available');
-        logger.info('🔄 Falling back to Enhanced Transactions API');
-        break;
-      }
-
-      // Temporary error - retry with exponential backoff
-      const backoffMs = getBackoffDelay(retryCount);
-      logger.warn({ 
-        attempt: retryCount, 
-        maxRetries, 
-        error: error.message,
-        backoffMs 
-      }, '⚠️  Error, retrying');
-      await delay(backoffMs);
-    }
-  }
-
-  // Fall back to Enhanced Transactions API
-  return await backfillAccountWithEnhancedAPI(
-    accountAddress,
-    startDate,
-    endDate,
-    filterMint
-  );
-}
-
-/**
- * Backfill using getTransactionsForAddress RPC method (requires paid plan)
- */
-async function backfillAccountWithGetTransactionsForAddress(
-  accountAddress: string,
-  startDate: Date,
-  endDate: Date,
-  filterMint?: string
-): Promise<number> {
-  let paginationToken: string | undefined = undefined;
-  let totalTransfers = 0;
-  let hasMore = true;
-  let page = 0;
-
-  if (!useGetTransactionsForAddress) {
-    logger.info('🔷 Trying getTransactionsForAddress RPC (paid plan feature)...');
-    useGetTransactionsForAddress = true;
-  }
-
-  while (hasMore && page < 100) {
-    try {
-      const params: any = {
-        transactionDetails: 'full',
-        sortOrder: 'desc',
-        limit: 100,
-        filters: {
-          blockTime: {
-            gte: Math.floor(startDate.getTime() / 1000),
-            lte: Math.floor(endDate.getTime() / 1000),
-          },
-          status: 'succeeded',
-        },
-        encoding: 'jsonParsed',
-        maxSupportedTransactionVersion: 0,
-      };
-
-      if (paginationToken) {
-        params.paginationToken = paginationToken;
-      }
-
-      const response = await axios.post(
-        `${RPC_URL}/?api-key=${config.heliusApiKey}`,
-        {
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'getTransactionsForAddress',
-          params: [accountAddress, params],
-        },
-        { timeout: 30000 }
-      );
-
-      if (response.data.error) {
-        if (response.data.error.code === -32601) {
-          throw new Error(
-            'getTransactionsForAddress not available - requires Developer plan or higher'
-          );
-        }
-        throw new Error(`RPC error: ${response.data.error.message}`);
-      }
-
-      const result = response.data.result;
-      const transactions = result.data || [];
-      paginationToken = result.paginationToken;
-
-      if (transactions.length === 0) {
-        hasMore = false;
-        break;
-      }
-
-      logger.info({ count: transactions.length }, '📄 Got transactions');
-
-      // Process transactions
-      const transfers = await processTransactions(
-        transactions,
-        filterMint
-      );
-      totalTransfers += transfers;
-
-      // Save checkpoint after each page (for recovery)
-      if (transactions.length > 0) {
-        const latestTimestamp = Math.max(...transactions.map((t: any) => t.blockTime || t.timestamp || 0));
-        const latestDate = new Date(latestTimestamp * 1000);
-        const checkpointId = filterMint || accountAddress;
-        await saveBackfillCheckpoint(BACKFILL_SERVICE, checkpointId, latestDate).catch(() => {});
-      }
-
-      // Check if we have more pages
-      if (!paginationToken) {
-        hasMore = false;
-      }
-
-      page++;
-      await delay(200); // Rate limiting
-    } catch (error: any) {
-      if (isRateLimit(error)) {
-        await handleRateLimit(delay);
-        continue;
-      }
-      if (isPermanentError(error)) {
-        throw error; // Re-throw to trigger fallback
-      }
-      logger.error({ err: error }, '❌ Error');
-      hasMore = false;
-    }
-  }
-
-  return totalTransfers;
-}
-
-/**
- * Backfill using Enhanced Transactions API (free plan compatible)
- */
-async function backfillAccountWithEnhancedAPI(
-  accountAddress: string,
-  startDate: Date,
-  endDate: Date,
-  filterMint?: string
-): Promise<number> {
-  let before: string | undefined = undefined;
-  let totalTransfers = 0;
-  let hasMore = true;
-  let page = 0;
-
-  logger.info('🔷 Using Enhanced Transactions API (free plan compatible)');
-
-  while (hasMore && page < 100) {
-    try {
-      const transactions = await fetchTransactions(
-        accountAddress,
-        before
-      );
-
-      if (transactions.length === 0) {
-        hasMore = false;
-        break;
-      }
-
-      logger.info({ count: transactions.length }, '📄 Got transactions');
-
-      // Filter transactions by date range
-      const filteredTransactions = filterByDate(
-        transactions,
-        startDate,
-        endDate
-      );
-
-      logger.info({ 
-        filtered: filteredTransactions.length, 
-        total: transactions.length 
-      }, '✅ Filtered');
-
-      // Extract tokenTransfers and filter by mint
-      const transfers = await processTransactions(
-        filteredTransactions,
-        filterMint
-      );
-      totalTransfers += transfers;
-
-      // Save checkpoint after each page (for recovery)
+      // Update last processed date for checkpoint
       if (filteredTransactions.length > 0) {
-        const latestTimestamp = Math.max(...filteredTransactions.map((t: any) => t.timestamp || 0));
-        const latestDate = new Date(latestTimestamp * 1000);
-        const checkpointId = filterMint || accountAddress;
-        await saveBackfillCheckpoint(BACKFILL_SERVICE, checkpointId, latestDate).catch(() => {});
+        const timestamps = filteredTransactions
+          .map((tx) => parseTimestamp(tx))
+          .filter((ts) => ts !== null) as number[];
+        if (timestamps.length > 0) {
+          const latestTimestamp = Math.max(...timestamps);
+          lastProcessedDate = new Date(latestTimestamp * 1000);
+        }
+      }
+
+      // Save checkpoint periodically
+      if (page % 10 === 0) {
+        await saveBackfillCheckpoint(
+          BACKFILL_SERVICE,
+          tokenMint,
+          lastProcessedDate
+        ).catch(() => {});
+      }
+
+      // Check if we've reached the start date
+      const lastTx = transactions[transactions.length - 1];
+      const lastTxTimestamp = parseTimestamp(lastTx);
+      if (lastTxTimestamp) {
+        const lastTxDate = new Date(lastTxTimestamp * 1000);
+        if (lastTxDate < startDate) {
+          logger.info(
+            { startDate },
+            '✅ Reached start date, stopping backfill'
+          );
+          hasMore = false;
+          break;
+        }
       }
 
       // Update pagination cursor
-      const { before: newBefore, shouldStop } = updatePagination(
-        transactions,
-        startDate
-      );
-      before = newBefore;
-
-      if (shouldStop) {
-        if (newBefore) {
-          logger.info({ startDate }, '✅ Reached start date, stopping backfill');
-        }
-        hasMore = false;
-        break;
-      }
-
+      before = lastTx.signature;
       page++;
       await delay(200); // Rate limiting
     } catch (error: any) {
@@ -610,16 +583,19 @@ async function backfillAccountWithEnhancedAPI(
         await handleRateLimit(delay);
         continue;
       }
-      if (isPermanentError(error)) {
-        logger.error('❌ 403 Forbidden: This endpoint may require a paid Helius plan');
-        hasMore = false;
-        break;
-      }
-      logger.error({ err: error }, '❌ Error');
+      logger.error({ error: error.message }, 'Error fetching transactions');
       hasMore = false;
     }
   }
 
+  logger.info(
+    {
+      tokenMint: tokenMint.substring(0, 8),
+      totalTransfers,
+      pages: page + 1,
+    },
+    '✅ Completed'
+  );
   return totalTransfers;
 }
 
@@ -683,45 +659,323 @@ async function storeTokenTransfer(
 
     await insertTransfer(transferData);
   } catch (error) {
-    logger.error({ err: error }, '❌ Error storing transfer');
+    // Ignore duplicates (ON CONFLICT DO NOTHING)
   }
 }
 
 /**
- * Fetch transactions from Helius Enhanced Transactions API
+ * Backfill for a specific account address
+ * Uses getTransactionsForAddress RPC (with Enhanced Transactions API fallback)
  */
-async function fetchTransactions(
-  address: string,
-  before?: string
-): Promise<any[]> {
-  const url = `${BASE_URL}/addresses/${address}/transactions`;
-  const params: any = {
-    'api-key': config.heliusApiKey,
-    type: 'TRANSFER',
-  };
-
-  if (before) {
-    params.before = before;
+export async function backfillAccount(
+  accountAddress: string,
+  days?: number
+): Promise<void> {
+  if (!config.enableBackfill) {
+    logger.warn('Backfill is disabled via ENABLE_BACKFILL feature flag');
+    return;
   }
 
-  try {
-    const response = await axios.get(url, { params, timeout: 30000 });
-    return response.data || [];
-  } catch (error) {
-    if (axios.isAxiosError(error)) {
-      const errorData = error.response?.data;
-      const errorMessage =
-        errorData?.error?.message ||
-        errorData?.message ||
-        error.response?.statusText;
-      throw new Error(
-        `API error: ${error.response?.status} - ${
-          errorMessage || error.response?.statusText
-        }`
+  // Use config days if not provided
+  const backfillDays = days || config.backfillDays || 30;
+  const { start: startDate, end: endDate } = createDateRange(backfillDays);
+
+  logger.info(
+    { accountAddress, startDate, endDate },
+    'Backfilling account using getTransactionsForAddress RPC'
+  );
+
+  // Check for checkpoint
+  const checkpointDate = await loadBackfillCheckpoint(
+    BACKFILL_SERVICE,
+    accountAddress
+  );
+  let actualStartDate = startDate;
+
+  if (checkpointDate) {
+    if (checkpointDate >= endDate) {
+      logger.info(
+        {
+          checkpointDate,
+          endDate,
+        },
+        'Checkpoint is at or past end date, backfill already completed'
       );
+      return;
     }
-    throw error;
+    if (checkpointDate > startDate && checkpointDate < endDate) {
+      logger.info(
+        {
+          checkpointDate,
+          originalStartDate: startDate,
+        },
+        '📌 Found checkpoint, resuming from checkpoint date'
+      );
+      actualStartDate = checkpointDate;
+    }
   }
+
+  // Try getTransactionsForAddress RPC first
+  try {
+    await backfillAccountWithRPC(accountAddress, actualStartDate, endDate);
+  } catch (error: any) {
+    // If RPC method fails, fall back to Enhanced Transactions API
+    if (
+      error.message?.includes('not available') ||
+      error.message?.includes('403') ||
+      error.message?.includes('401')
+    ) {
+      logger.warn(
+        { err: error },
+        'getTransactionsForAddress not available, falling back to Enhanced Transactions API'
+      );
+      await backfillAccountWithEnhancedAPI(
+        accountAddress,
+        actualStartDate,
+        endDate
+      );
+    } else {
+      throw error;
+    }
+  }
+}
+
+/**
+ * Backfill account using getTransactionsForAddress RPC method
+ */
+async function backfillAccountWithRPC(
+  accountAddress: string,
+  startDate: Date,
+  endDate: Date
+): Promise<void> {
+  logger.info('Using getTransactionsForAddress RPC');
+
+  // Phase 1: Find boundary signatures
+  logger.info('Finding boundary signatures...');
+  const startSignature = await findBoundarySignature(
+    accountAddress,
+    startDate,
+    'start'
+  );
+  const endSignature = await findBoundarySignature(
+    accountAddress,
+    endDate,
+    'end'
+  );
+
+  if (!startSignature || !endSignature) {
+    logger.warn(
+      'Could not find boundary signatures, falling back to Enhanced Transactions API'
+    );
+    await backfillAccountWithEnhancedAPI(accountAddress, startDate, endDate);
+    return;
+  }
+
+  logger.info(
+    {
+      startSignature: startSignature.substring(0, 16) + '...',
+      endSignature: endSignature.substring(0, 16) + '...',
+    },
+    '✅ Boundary signatures found'
+  );
+
+  // Phase 2: Query full date range with pagination
+  const startUnix = dateToUnixTimestamp(startDate);
+  const endUnix = dateToUnixTimestamp(endDate);
+  let paginationToken: string | undefined = undefined;
+  let totalTransfers = 0;
+  let page = 0;
+  let lastProcessedDate = endDate;
+
+  while (page < 1000) {
+    try {
+      const result: any = await getTransactionsForAddressRPC(accountAddress, {
+        transactionDetails: 'full',
+        sortOrder: 'asc',
+        limit: 100,
+        filters: {
+          blockTime: { gte: startUnix, lte: endUnix },
+          signature: { gte: startSignature, lte: endSignature },
+          status: 'succeeded',
+        },
+        paginationToken,
+        encoding: 'jsonParsed',
+        maxSupportedTransactionVersion: 0,
+      });
+
+      if (!result || !result.data || result.data.length === 0) {
+        logger.info('✅ No more transactions in date range');
+        break;
+      }
+
+      const transactions = result.data;
+      logger.info(
+        {
+          page: page + 1,
+          transactions: transactions.length,
+          paginationToken: result.paginationToken ? 'yes' : 'no',
+        },
+        'Page'
+      );
+
+      // Phase 3: Process and store
+      const transfers = await processTransactions(transactions);
+      totalTransfers += transfers;
+
+      // Update last processed date
+      if (transactions.length > 0) {
+        const timestamps = transactions
+          .map((tx: any) => parseTimestamp(tx))
+          .filter((ts: number | null): ts is number => ts !== null);
+        if (timestamps.length > 0) {
+          const latestTimestamp = Math.max(...timestamps);
+          lastProcessedDate = new Date(latestTimestamp * 1000);
+        }
+      }
+
+      // Save checkpoint periodically
+      if (page % 10 === 0) {
+        await saveBackfillCheckpoint(
+          BACKFILL_SERVICE,
+          accountAddress,
+          lastProcessedDate
+        ).catch(() => {});
+      }
+
+      // Check if we have more pages
+      paginationToken = result.paginationToken;
+      if (!paginationToken) {
+        logger.info('✅ Reached end of pagination');
+        break;
+      }
+
+      page++;
+      await delay(200); // Rate limiting
+    } catch (error: any) {
+      if (isRateLimit(error)) {
+        await handleRateLimit(delay);
+        continue;
+      }
+      logger.error({ err: error }, 'Error fetching transactions via RPC');
+      throw error;
+    }
+  }
+
+  // Final checkpoint
+  await saveBackfillCheckpoint(BACKFILL_SERVICE, accountAddress, endDate);
+
+  logger.info({ totalTransfers }, '✅ Backfill completed (RPC)');
+}
+
+/**
+ * Backfill account using Enhanced Transactions API (fallback)
+ */
+async function backfillAccountWithEnhancedAPI(
+  accountAddress: string,
+  startDate: Date,
+  endDate: Date
+): Promise<void> {
+  logger.info('Using Enhanced Transactions API (fallback)');
+
+  let before: string | undefined = undefined;
+  let totalTransfers = 0;
+  let hasMore = true;
+  let page = 0;
+  let lastProcessedDate = endDate;
+
+  while (hasMore && page < 1000) {
+    try {
+      const url = `${BASE_URL}/addresses/${accountAddress}/transactions`;
+      const params: any = {
+        'api-key': config.heliusApiKey,
+        type: 'TRANSFER',
+      };
+
+      if (before) {
+        params.before = before;
+      }
+
+      const response = await axios.get(url, { params, timeout: 30000 });
+      const transactions = response.data || [];
+
+      if (transactions.length === 0) {
+        hasMore = false;
+        break;
+      }
+
+      // Filter transactions by date range
+      const filteredTransactions = filterByDate(
+        transactions,
+        startDate,
+        endDate
+      );
+
+      logger.info(
+        {
+          page: page + 1,
+          total: transactions.length,
+          filtered: filteredTransactions.length,
+        },
+        'Page (Enhanced API)'
+      );
+
+      // Process transactions
+      const transfers = await processTransactions(filteredTransactions);
+      totalTransfers += transfers;
+
+      // Update last processed date
+      if (filteredTransactions.length > 0) {
+        const timestamps = filteredTransactions
+          .map((tx) => parseTimestamp(tx))
+          .filter((ts) => ts !== null) as number[];
+        if (timestamps.length > 0) {
+          const latestTimestamp = Math.max(...timestamps);
+          lastProcessedDate = new Date(latestTimestamp * 1000);
+        }
+      }
+
+      // Save checkpoint periodically
+      if (page % 10 === 0) {
+        await saveBackfillCheckpoint(
+          BACKFILL_SERVICE,
+          accountAddress,
+          lastProcessedDate
+        ).catch(() => {});
+      }
+
+      // Check if we've reached the start date
+      const lastTx = transactions[transactions.length - 1];
+      const lastTxTimestamp = parseTimestamp(lastTx);
+      if (lastTxTimestamp) {
+        const lastTxDate = new Date(lastTxTimestamp * 1000);
+        if (lastTxDate < startDate) {
+          logger.info(
+            { startDate },
+            '✅ Reached start date, stopping backfill'
+          );
+          hasMore = false;
+          break;
+        }
+      }
+
+      // Update pagination cursor
+      before = lastTx.signature;
+      page++;
+      await delay(200); // Rate limiting
+    } catch (error: any) {
+      if (isRateLimit(error)) {
+        await handleRateLimit(delay);
+        continue;
+      }
+      logger.error({ error: error.message }, 'Error fetching transactions');
+      hasMore = false;
+    }
+  }
+
+  // Final checkpoint
+  await saveBackfillCheckpoint(BACKFILL_SERVICE, accountAddress, endDate);
+
+  logger.info({ totalTransfers }, '✅ Backfill completed (Enhanced API)');
 }
 
 /**

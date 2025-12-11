@@ -1,10 +1,3 @@
-/**
- * Queue Worker Service (functional)
- *
- * Processes messages from the queue and writes them to the database.
- * Implements retry logic with exponential backoff.
- */
-
 import 'dotenv/config';
 import { TokenTransfer } from '../types';
 import { delay, getBackoffDelay } from '../utils';
@@ -29,12 +22,12 @@ export async function initialize(): Promise<void> {
     // Recover any expired locks from previous crashes
     const recovered = await queue.recoverExpiredLocks();
     if (recovered > 0) {
-      logger.info({ recovered }, '🔄 Recovered expired locks');
+      logger.info({ recovered }, 'Recovered expired locks');
     }
 
-    logger.info('✅ Queue worker initialized');
+    logger.info('Queue worker initialized');
   } catch (error) {
-    logger.error({ err: error }, '❌ Failed to initialize worker');
+    logger.error({ err: error }, 'Failed to initialize worker');
     throw error;
   }
 }
@@ -44,14 +37,14 @@ export async function initialize(): Promise<void> {
  */
 export async function start(): Promise<void> {
   if (isRunning) {
-    logger.warn('⚠️  Worker already running');
+    logger.warn('Worker already running');
     return;
   }
 
   isRunning = true;
   totalProcessed = 0;
-  logger.info('🚀 Queue worker started');
-  logger.info('💡 Processing messages from queue...\n');
+  logger.info('Queue worker started');
+  logger.info('Processing messages from queue...\n');
 
   // Start processing loop
   processLoop();
@@ -93,7 +86,7 @@ async function processLoop(): Promise<void> {
                 dbCount,
                 queueSize,
               },
-              '✅ Status'
+              'Status'
             );
           } catch (error) {
             logger.info(
@@ -101,7 +94,7 @@ async function processLoop(): Promise<void> {
                 processed: totalProcessed,
                 queueSize,
               },
-              '✅ Status'
+              'Status'
             );
           }
           lastStatsTime = now;
@@ -112,13 +105,13 @@ async function processLoop(): Promise<void> {
         if (queueSize === 0) {
           // Only log occasionally when queue is empty
           if (Math.random() < 0.05) {
-            logger.debug('💤 Queue empty, waiting for messages...');
+            logger.debug('Queue empty, waiting for messages...');
           }
         }
         await delay(PROCESSING_INTERVAL);
       }
     } catch (error) {
-      logger.error({ err: error }, '❌ Error in processing loop');
+      logger.error({ err: error }, 'Error in processing loop');
       await delay(1000); // Wait before retrying
     }
   }
@@ -146,7 +139,7 @@ async function processMessage(
           signature: transfer.signature.substring(0, 16),
           retries: retryCount,
         },
-        '✅ Processed (after retries)'
+        'Processed (after retries)'
       );
     }
   } catch (error: any) {
@@ -159,7 +152,7 @@ async function processMessage(
       // Duplicate - just acknowledge it
       logger.debug(
         { signature: transfer.signature },
-        '⚠️  Duplicate transfer, skipping'
+        'Duplicate transfer, skipping'
       );
       await queue.acknowledge(lockId);
       return;
@@ -176,7 +169,7 @@ async function processMessage(
           backoffMs,
           error: error?.message,
         },
-        '⚠️  Failed to process transfer, retrying'
+        'Failed to process transfer, retrying'
       );
 
       // Release lock and put back in queue
@@ -202,7 +195,7 @@ async function processMessage(
           retries: MAX_RETRIES,
           error: error?.message,
         },
-        '❌ Failed to process transfer after max retries'
+        'Failed to process transfer after max retries'
       );
       // Note: After max retries, message is acknowledged and skipped
       // Future enhancement: Move to dead letter queue for manual review
@@ -215,9 +208,9 @@ async function processMessage(
  * Stop processing
  */
 export async function stop(): Promise<void> {
-  logger.info('🛑 Stopping queue worker...');
+  logger.info('Stopping queue worker...');
   isRunning = false;
-  logger.info('✅ Queue worker stopped');
+  logger.info('Queue worker stopped');
 }
 
 /**
@@ -238,7 +231,7 @@ export async function getStats(): Promise<{
  */
 async function main() {
   if (!config.dbUrl) {
-    logger.error('❌ DATABASE_URL environment variable is required');
+    logger.error('DATABASE_URL environment variable is required');
     process.exit(1);
   }
 
@@ -247,13 +240,13 @@ async function main() {
 
   // Handle graceful shutdown
   process.on('SIGINT', async () => {
-    logger.info('\n🛑 Received SIGINT, shutting down...');
+    logger.info('\nReceived SIGINT, shutting down...');
     await stop();
     process.exit(0);
   });
 
   process.on('SIGTERM', async () => {
-    logger.info('\n🛑 Received SIGTERM, shutting down...');
+    logger.info('\nReceived SIGTERM, shutting down...');
     await stop();
     process.exit(0);
   });
@@ -262,7 +255,7 @@ async function main() {
 // Run if executed directly
 if (require.main === module) {
   main().catch((error) => {
-    logger.error({ err: error }, '❌ Fatal error');
+    logger.error({ err: error }, 'Fatal error');
     process.exit(1);
   });
 }
