@@ -2,6 +2,8 @@
 
 Production-ready TypeScript application for indexing token transfers on Solana using Helius services. Handles real-time streaming, failure recovery, and historical backfilling.
 
+![Architecture Diagram](./image.png)
+
 ## Features
 
 - ✅ Real-time streaming via Helius Enhanced Transactions API (polling)
